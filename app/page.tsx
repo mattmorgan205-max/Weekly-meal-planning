@@ -117,6 +117,8 @@ import { installReviewedCookbookPack } from "@/lib/reviewed-cookbook-recipes";
 import { installGreenRoastingTinRecipePack } from "@/lib/green-roasting-tin-recipes";
 import { catalogRecipeForHousehold, recipeForCatalog, shouldReplaceRecipeWithCatalog, mergeEditedRecipe } from "@/lib/recipe-sync";
 import { getSupabaseClient } from "@/lib/supabase-client";
+import type { User } from "@supabase/supabase-js";
+import { AccountAccess } from "@/components/AccountAccess";
 import { HouseholdSync, jsonState, same, mergeHousehold, type Checkpoint, type Snapshot, type ConflictDetail } from "@/lib/household-sync";
 import { RecipeFilterControls } from "@/components/recipe-filter-controls";
 import { RecipeTagEditor } from "@/components/recipe-tag-editor";
@@ -1145,7 +1147,6 @@ export default function Home() {
   const editingRecipeBaseRef = useRef<Recipe | null>(null);
   const [importStatus, setImportStatus] = useState("");
   const [manualBulkItems, setManualBulkItems] = useState("");
-  const [cloudEmail, setCloudEmail] = useState("");
   const [cloudUser, setCloudUser] = useState<string | null>(null);
   const [cloudLoaded, setCloudLoaded] = useState(false);
   const [cloudMessage, setCloudMessage] = useState("");
@@ -1185,6 +1186,7 @@ export default function Home() {
   const [recipeImageUrls, setRecipeImageUrls] = useState<Record<string, string>>({});
   const stateRef = useRef(state);
   const cloudAccountIdRef = useRef<string | null>(null);
+  const sessionUserRef = useRef<User | null>(null);
   const cloudHouseholdIdRef = useRef<string | null>(null);
   const multiHouseholdReadyRef = useRef(false);
   const cloudLoadedRef = useRef(false);
@@ -2752,8 +2754,17 @@ export default function Home() {
     }
   }
 
-  async function connectCloudUser(user: { id: string; email?: string | null } | null) {
+  async function connectCloudUser(user: User | null) {
+    sessionUserRef.current = user;
     if (user && cloudAccountIdRef.current === user.id && householdSyncRef.current) { void householdSyncRef.current.sync(); return; }
+    if (cloudAccountIdRef.current !== (user?.id ?? null)) {
+      cloudHouseholdIdRef.current = null;
+      setActiveHouseholdId(null);
+      setCloudHouseholds([]);
+      setMultiHouseholdReady(false);
+      multiHouseholdReadyRef.current = false;
+      setCloudMessage("");
+    }
     const epoch = ++connectEpochRef.current;
     householdSyncRef.current?.close(); householdSyncRef.current = null;
     cloudLoadedRef.current = false; setSyncConflicts([]);
@@ -2828,23 +2839,6 @@ export default function Home() {
     await loadCloudSnapshotForUser(snapshotOwnerId);
   }
 
-  async function sendMagicLink(event: FormEvent) {
-    event.preventDefault();
-    const client = getSupabaseClient();
-    if (!client) {
-      setCloudMessage("Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to enable cloud login.");
-      return;
-    }
-
-    setCloudBusy(true);
-    const { error } = await client.auth.signInWithOtp({
-      email: cloudEmail,
-      options: { emailRedirectTo: `${window.location.origin}/auth/callback` }
-    });
-    setCloudBusy(false);
-    setCloudMessage(error ? error.message : "Check your email for the sign-in link.");
-  }
-
   async function saveCloudSnapshotForUser(userId: string, _snapshot: AppState, message?: string) {
     if (userId !== cloudHouseholdIdRef.current || !householdSyncRef.current) return false;
     const saved = await householdSyncRef.current.sync();
@@ -2863,7 +2857,10 @@ export default function Home() {
     const legacy = !multiHouseholdReadyRef.current;
     const ownerKey = `${account}:${legacy ? "legacy" : "household"}:${userId}`;
     const previousOwner = localStorage.getItem("weekwise-local-owner");
-    const initial = initialState ?? (!previousOwner || previousOwner === ownerKey ? stateRef.current : hydrateState(seedState()));
+    // New signups must not publish an unclaimed device backup as their first snapshot.
+    // A matching cloud snapshot or account-scoped journal still takes precedence.
+    const keepDeviceState = previousOwner === ownerKey || (!previousOwner && !sessionUserRef.current?.user_metadata?.weekwise_fresh_household);
+    const initial = initialState ?? (keepDeviceState ? stateRef.current : hydrateState({ plannedMeals: [] }));
     // Separate journals for each account, household and tab retain offline edits
     // across reloads without mixing households or clobbering another open tab.
     let tab = sessionStorage.getItem("weekwise-sync-tab");
@@ -2950,7 +2947,7 @@ export default function Home() {
 
   async function loadCloudSnapshot() {
     const userId = cloudHouseholdIdRef.current;
-    if (!userId && cloudAccountIdRef.current) { await connectCloudUser({ id: cloudAccountIdRef.current, email: cloudUser }); return; }
+    if (!userId && sessionUserRef.current) { await connectCloudUser(sessionUserRef.current); return; }
     if (!userId) return setCloudMessage("Sign in before loading cloud data.");
     await loadCloudSnapshotForUser(userId, true);
   }
@@ -3129,7 +3126,9 @@ export default function Home() {
             <h1>{viewTitle[activeView]}</h1>
           </div>
           <div className="topbar-actions">
-            <span className={classNames("sync-badge", `sync-${syncStatus}`)}>{syncStatusCopy(syncStatus)}</span>
+            {supabaseConfigured && !cloudUser
+              ? <button type="button" className="sync-badge" onClick={() => { setActiveView("settings"); window.scrollTo(0, 0); }}>Account</button>
+              : <span className={classNames("sync-badge", `sync-${syncStatus}`)}>{syncStatusCopy(syncStatus)}</span>}
             <button className="icon-text-button" onClick={() => setActiveView("shopping")}>
               <ListChecks size={18} />
               {generatedCount} generated
@@ -3310,6 +3309,7 @@ export default function Home() {
         {activeView === "settings" && (
           <>
           {returnToGuided && <button className="icon-text-button" onClick={() => { setActiveView("guided"); setReturnToGuided(false); }}><ChevronLeft size={16} />Return to guided shop</button>}
+          {supabaseConfigured && !cloudUser && <AccountAccess />}
           <HouseholdDinersEditor diners={state.settings.diners ?? []} onChange={diners => updateState(current => changeDiners(current, diners))} />
           <SettingsView
             settings={state.settings}
@@ -3317,8 +3317,6 @@ export default function Home() {
             onSaveOccasionalItems={saveOccasionalItems}
             updateSettings={updateSettings}
             supabaseConfigured={supabaseConfigured}
-            cloudEmail={cloudEmail}
-            setCloudEmail={setCloudEmail}
             cloudUser={cloudUser}
             cloudMessage={cloudMessage}
             cloudBusy={cloudBusy}
@@ -3326,7 +3324,6 @@ export default function Home() {
             households={cloudHouseholds}
             activeHouseholdId={activeHouseholdId}
             multiHouseholdReady={multiHouseholdReady}
-            onSendMagicLink={sendMagicLink}
             onSaveCloud={saveCloudSnapshot}
             onLoadCloud={loadCloudSnapshot}
             onSwitchHousehold={switchCloudHousehold}
@@ -6672,8 +6669,6 @@ function SettingsView({
   onSaveOccasionalItems,
   updateSettings,
   supabaseConfigured,
-  cloudEmail,
-  setCloudEmail,
   cloudUser,
   cloudMessage,
   cloudBusy,
@@ -6681,7 +6676,6 @@ function SettingsView({
   households,
   activeHouseholdId,
   multiHouseholdReady,
-  onSendMagicLink,
   onSaveCloud,
   onLoadCloud,
   onSwitchHousehold,
@@ -6695,8 +6689,6 @@ function SettingsView({
   onSaveOccasionalItems: (items: OccasionalItem[]) => void;
   updateSettings: (patch: Partial<AppState["settings"]>) => void;
   supabaseConfigured: boolean;
-  cloudEmail: string;
-  setCloudEmail: (value: string) => void;
   cloudUser: string | null;
   cloudMessage: string;
   cloudBusy: boolean;
@@ -6704,7 +6696,6 @@ function SettingsView({
   households: CloudHousehold[];
   activeHouseholdId: string | null;
   multiHouseholdReady: boolean;
-  onSendMagicLink: (event: FormEvent) => void;
   onSaveCloud: () => void;
   onLoadCloud: () => void;
   onSwitchHousehold: (householdId: string) => void | Promise<void>;
@@ -6798,14 +6789,7 @@ function SettingsView({
               : "Supabase is configured. Sign in to sync this household across devices."
             : "Supabase credentials are not configured yet. Local saving still works on this device."}
         </p>
-        <form className="cloud-form" onSubmit={onSendMagicLink}>
-          <input type="email" value={cloudEmail} onChange={(event) => setCloudEmail(event.target.value)} placeholder="you@example.com" />
-          <button className="primary-button" disabled={cloudBusy || !cloudEmail.trim()} type="submit">
-            {cloudBusy ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
-            Sign in
-          </button>
-        </form>
-        <div className="button-row">
+        {cloudUser && <div className="button-row">
           <button className="icon-text-button" onClick={onSaveCloud} disabled={cloudBusy}>
             <Download size={18} />
             Sync now
@@ -6814,13 +6798,11 @@ function SettingsView({
             <RefreshCw size={18} />
             Reload cloud
           </button>
-          {cloudUser ? (
-            <button className="icon-text-button" onClick={() => void onSignOut()} disabled={cloudBusy}>
-              <CircleOff size={18} />
-              Sign out
-            </button>
-          ) : null}
-        </div>
+          <button className="icon-text-button" onClick={() => void onSignOut()} disabled={cloudBusy}>
+            <CircleOff size={18} />
+            Sign out
+          </button>
+        </div>}
         {cloudMessage && <span className="status-line">{cloudMessage}</span>}
       </section>
 

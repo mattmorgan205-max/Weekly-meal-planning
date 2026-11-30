@@ -50,6 +50,10 @@ The app saves one fast snapshot per household in `household_app_snapshots`. On f
 
 Household owners can create another household, invite editors or viewers by email, and switch households in Settings. Invited people use their own magic-link login. Supabase persists that session, so they do not normally need a new email link every time the app reopens.
 
+For external testers, enable the Email provider and **Allow new users to sign up** in Supabase Auth. Set the Site URL to the deployed Weekwise origin and allow its exact `/auth/callback` URL. Configure [custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp) and verify your sender with the email provider: the built-in sender is restricted to project team addresses. Never give testers Supabase project access to work around that restriction.
+
+In Weekwise, select **Account** (or **Settings**) > **Create account**, enter an email address and open the confirmation link. A new, uninvited email gets its own household and a blank plan; an invited email joins the invited household. Returning users choose **Sign in**. To try a separate account on a shared device, use a separate browser profile; signing out leaves the local backup on that device.
+
 Bundled Weekwise recipes are available in every household. Recipes that existed before this upgrade are shared on the first upgraded load so the current library carries across. A new recipe saved as **All households** is published to `shared_recipe_catalog`; **This household** keeps it in the active household only. Ratings are stored per signed-in user in `recipe_reactions`. Other households see totals, never who submitted a rating.
 
 Uploaded meal pictures are kept in the private `recipe-images` Supabase Storage bucket rather than embedded in the snapshot. This prevents browser storage limits as the recipe library grows. Existing embedded recipe photos are moved into the bucket automatically after the user signs in. Recipe URLs can continue to use the source page's image URL without uploading a copy.

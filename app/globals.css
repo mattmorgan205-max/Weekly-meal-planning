@@ -2416,6 +2416,27 @@ h3 {
   gap: 8px;
 }
 
+.account-access {
+  margin-bottom: 16px;
+  max-width: 640px;
+}
+
+.account-access .segmented-control {
+  justify-self: start;
+}
+
+.account-access .cloud-form {
+  align-items: end;
+}
+
+.account-access [role="status"] {
+  overflow-wrap: anywhere;
+}
+
+.account-access [role="status"]:empty {
+  margin-top: -14px;
+}
+
 .household-action-form,
 .household-invite-form {
   display: grid;
