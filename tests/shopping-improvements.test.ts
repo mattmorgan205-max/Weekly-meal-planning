@@ -3,6 +3,27 @@ import test from "node:test";
 import { batchExtraDuplicates, createManualShoppingItemFromLine, oldestShoppingAddFirst, splitManualShoppingLines } from "../lib/shopping-extras";
 import { generateShoppingList, itemsForAsdaHelper, seedState, shoppingItemCategoryKey, shoppingListIncludesExtra, type Recipe, type ShoppingListItem } from "../lib/domain";
 import { emptyRecipeFilters, matchesRecipeFilters } from "../lib/recipe-filters";
+import { cookingQuantity, plannedRecipeIngredients } from "../lib/domain";
+
+test("planned recipe uses fractional portions, chosen ingredients and already-portioned sides without editing the original", () => {
+  const dish = recipe({ servings: 4, ingredients: [
+    { id: "beans", name: "beans", category: "Pantry", quantity: 2, unit: "can", packSize: 400, packUnit: "g" },
+    { id: "salt", name: "salt to taste", category: "Pantry" },
+    { id: "tofu", name: "tofu", category: "Other", quantity: 200, role: "optional" },
+    { id: "nuts", name: "nuts", category: "Pantry", quantity: 10, role: "optional" }
+  ] });
+  const planned = { peopleCount: 1.5, selectedIngredientIds: ["tofu"], extraSideIngredients: [
+    { id: "bread", name: "bread", quantity: 3, category: "Bakery" as const }
+  ] };
+  const original = structuredClone(dish);
+  const rows = plannedRecipeIngredients(dish, planned);
+  assert.deepEqual(rows.map(i => [i.id, i.quantity]), [["beans", 0.75], ["salt", undefined], ["tofu", 75], ["bread", 3]]);
+  assert.equal(rows[0].packSize, 400);
+  assert.deepEqual(plannedRecipeIngredients(dish, { ...planned, peopleCount: 0 }), []);
+  assert.deepEqual(dish, original);
+  assert.equal(cookingQuantity(1 / 3), "1/3");
+  assert.equal(cookingQuantity(0.1 * 3), "0.3");
+});
 
 test("batch extras preserve quantities and identify existing and repeated items", () => {
   const lines = splitManualShoppingLines("Milk\n2 onions\n500 g carrots\nMilk");

@@ -2980,6 +2980,8 @@ h3 {
   }
 
   .mobile-overview-day {
+    position: relative;
+    isolation: isolate;
     min-width: 0;
     min-height: 62px;
     display: grid;
@@ -3014,6 +3016,27 @@ h3 {
     gap: 1px;
     color: var(--green-dark);
     text-transform: uppercase;
+  }
+
+  .overview-edit-day, button.mobile-overview-meal {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+  }
+
+  .overview-edit-day::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+
+  button.mobile-overview-meal {
+    position: relative;
+    z-index: 1;
+    min-height: 28px;
+    align-content: center;
   }
 
   .mobile-overview-date strong {

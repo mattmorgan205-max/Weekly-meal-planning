@@ -1410,6 +1410,38 @@ export function recipeToDraft(recipe: Recipe): ImportDraft {
   };
 }
 
+export type PlannedRecipePortions = Pick<PlannedMeal, "peopleCount" | "selectedIngredientIds" | "extraSideIngredients" | "notes">;
+
+// Sides are stored in quantities for the meal, not for the base recipe.
+function forEachPlannedIngredient(recipe: Recipe, meal: PlannedRecipePortions, add: (ingredient: Ingredient, factor: number, side?: boolean) => void) {
+  if (meal.peopleCount <= 0) return;
+  const factor = meal.peopleCount / Math.max(1, recipe.servings);
+  for (const ingredient of recipe.ingredients) {
+    if ((ingredient.role ?? "required") === "required" || meal.selectedIngredientIds?.includes(ingredient.id)) add(ingredient, factor);
+  }
+  for (const side of meal.extraSideIngredients ?? []) if (side.name.trim()) add(side, 1, true);
+}
+
+export function plannedRecipeIngredients(recipe: Recipe, meal: PlannedRecipePortions): Ingredient[] {
+  const result: Ingredient[] = [];
+  forEachPlannedIngredient(recipe, meal, (ingredient, factor) => result.push({
+    ...ingredient, quantity: ingredient.quantity === undefined ? undefined : ingredient.quantity * factor
+  }));
+  return result;
+}
+
+export function cookingQuantity(value: number): string {
+  const rounded = Number(value.toPrecision(14));
+  // Keep useful fractions exact when their decimal representation repeats.
+  if (String(rounded).split(".")[1]?.length > 6) {
+    for (let denominator = 3; denominator <= 32; denominator++) {
+      const numerator = Math.round(value * denominator);
+      if (numerator && Math.abs(value * denominator - numerator) < 1e-10) return `${numerator}/${denominator}`;
+    }
+  }
+  return String(rounded);
+}
+
 function scaleIngredient(ingredient: Ingredient, factor: number) {
   return {
     ...ingredient,
@@ -1512,8 +1544,6 @@ export function generateShoppingList(
     if (meal.peopleCount <= 0) return;
     const plannedRecipe = recipe;
 
-    const factor = meal.peopleCount / Math.max(1, plannedRecipe.servings);
-    const selectedIngredientIds = new Set(meal.selectedIngredientIds ?? []);
 
     function addIngredientToBuckets(ingredient: Ingredient, ingredientFactor: number, side = false) {
       if (!ingredientIncludedInShopping(ingredient, settings.excludedShoppingIngredients)) return;
@@ -1608,12 +1638,7 @@ export function generateShoppingList(
       }
     }
 
-    plannedRecipe.ingredients
-      .filter((ingredient) => (ingredient.role ?? "required") === "required" || selectedIngredientIds.has(ingredient.id))
-      .forEach((ingredient) => addIngredientToBuckets(ingredient, factor));
-    (meal.extraSideIngredients ?? [])
-      .filter((ingredient) => ingredient.name.trim())
-      .forEach((ingredient) => addIngredientToBuckets(ingredient, 1, true));
+    forEachPlannedIngredient(plannedRecipe, meal, addIngredientToBuckets);
   });
 
   const generated = Array.from(buckets.values()).map<ShoppingListItem>((bucket) => {

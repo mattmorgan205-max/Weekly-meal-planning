@@ -93,6 +93,9 @@ import {
   type ImportDraft,
   type Ingredient,
   type IngredientRole,
+  type PlannedRecipePortions,
+  plannedRecipeIngredients,
+  cookingQuantity,
   type MealSlot,
   type OccasionalItem,
   type Recipe,
@@ -221,6 +224,7 @@ type UseUpSuggestion = {
   preferenceScore: number;
 };
 type AutoPlanPreviewRow = {
+  portions?: PlannedRecipePortions;
   key: string;
   date: string;
   title: string;
@@ -1130,7 +1134,8 @@ export default function Home() {
   const [recipeFilters, setRecipeFilters] = useState<RecipeFilters>(emptyRecipeFilters);
   const [mealPicker, setMealPicker] = useState<{ date: string; slot: MealSlot; replaceMealId?: string } | null>(null);
   const [mealPickerQuery, setMealPickerQuery] = useState("");
-  const [selectedRecipeId, setSelectedRecipeId] = useState<string | null>(null);
+  const [recipeView, setRecipeView] = useState<{ id: string; portions?: PlannedRecipePortions } | null>(null);
+  function openRecipe(id: string, portions?: PlannedRecipePortions) { setRecipeView({ id, portions }); }
   const [importMode, setImportMode] = useState<ImportMode>("manual");
   const [importText, setImportText] = useState(samplePasteText);
   const [importUrl, setImportUrl] = useState("");
@@ -1291,7 +1296,7 @@ export default function Home() {
     })),
     [recipePopularity, recipeReactions, state.recipes]
   );
-  const selectedRecipe = selectedRecipeId ? state.recipes.find((recipe) => recipe.id === selectedRecipeId) ?? null : null;
+  const selectedRecipe = recipeView ? state.recipes.find(recipe => recipe.id === recipeView.id) : undefined;
   const plannedRecipeIds = new Set(state.plannedMeals.map((meal) => meal.recipeId).filter((recipeId): recipeId is string => Boolean(recipeId)));
   const weekMeals = state.plannedMeals.filter((meal) => days.some((date) => formatDateKey(date) === meal.date));
   const generatedCount = shoppingList.filter((item) => !item.manual).length;
@@ -3072,7 +3077,7 @@ export default function Home() {
     onClearManualItems={clearManualShoppingItemsForRange} onUpdateCommonExtras={updateCommonExtraItems}
     onManageOccasionalItems={() => { setReturnToGuided(activeView === "guided"); setActiveView("settings"); }}
     onToggleItem={toggleShoppingItem} onUnselectAll={unselectAllShoppingItems} onEditItem={editShopItem}
-    onUpdateCategory={updateShoppingItemCategory} onDeleteItem={deleteShoppingItem} onOpenRecipe={setSelectedRecipeId}
+    onUpdateCategory={updateShoppingItemCategory} onDeleteItem={deleteShoppingItem} onOpenRecipe={openRecipe}
     onUpdateAsdaProductLink={updateAsdaProductLink} onUpdateAsdaShoppingStatus={updateAsdaShoppingStatus} onResetAsdaRun={resetCurrentAsdaRun}
     onCopy={copyShoppingList} onPrint={() => window.print()} onRestoreGenerated={restoreHiddenGeneratedShoppingItems} />;
 
@@ -3159,10 +3164,10 @@ export default function Home() {
         {activeView === "guided" && state.guidedShop && <>
           <GuidedShopView state={planningState} updateState={updateState} onDates={applyShoppingDates}
             onOpenMeal={(date, slot) => { setMealPicker({ date, slot }); setMealPickerQuery(""); }}
-            onRemove={removeGuidedMeal} preferenceScores={autoPlannerPreferenceScores} reactions={recipeReactions} onOpenRecipe={setSelectedRecipeId}
+            onRemove={removeGuidedMeal} preferenceScores={autoPlannerPreferenceScores} reactions={recipeReactions} onOpenRecipe={openRecipe}
             suggestions={suggestUseUpRecipes(state.recipes.filter(recipe => recipe.mealTypes.includes("dinner")), state.useUpIngredients, state.settings.ingredientAliases, recipeReactions, autoPlannerPreferenceScores).suggestions}
             onAddLeftovers={addLeftoverLunch}
-            extras={<><SnackSelections state={state} updateState={updateState} onOpenRecipe={setSelectedRecipeId} onManageGroups={() => setAssigningRecipeGroups(true)} onAddRecipe={group => {
+            extras={<><SnackSelections state={state} updateState={updateState} onOpenRecipe={openRecipe} onManageGroups={() => setAssigningRecipeGroups(true)} onAddRecipe={group => {
               applyDraft({ ...emptyDraft(), mealTypes: [group === "Breakfast" ? "breakfast" : "snack"], snackGroup: group });
               setEditingRecipeId(null); setImportMode("manual"); setReturnFromSnackRecipe(true); setActiveView("add");
             }} />{renderShopping("extras")}</>} supplies={supplies} review={renderShopping("review")} />
@@ -3195,7 +3200,7 @@ export default function Home() {
               setMealPicker({ date, slot });
               setMealPickerQuery("");
             }}
-            onOpenRecipe={setSelectedRecipeId}
+            onOpenRecipe={openRecipe}
             onMoveWeek={moveWeek}
             onSetPlannerStart={setWeekStart}
             onSetPlannerDayCount={setPlannerDayCount}
@@ -3235,7 +3240,7 @@ export default function Home() {
             onBatchAddTags={batchAddRecipeTags}
             onManageGroups={() => setAssigningRecipeGroups(true)}
             onCleanupTags={() => setTagCleanupOpen(true)}
-            onOpenRecipe={setSelectedRecipeId}
+            onOpenRecipe={openRecipe}
           />
         )}
 
@@ -3352,13 +3357,14 @@ export default function Home() {
         {selectedRecipe && (
           <RecipeDetailModal
             recipe={selectedRecipe}
+            portions={recipeView?.portions}
             imageUrl={recipeImageUrls[selectedRecipe.id] ?? selectedRecipe.mealImageUrl}
             reaction={recipeReactions[selectedRecipe.id]}
             popularity={recipePopularity[selectedRecipe.id]}
             onSetReaction={(reaction) => void updateRecipeReaction(selectedRecipe.id, reaction)}
-            onClose={() => setSelectedRecipeId(null)}
+            onClose={() => setRecipeView(null)}
             onEditRecipe={(recipe) => {
-              setSelectedRecipeId(null);
+              setRecipeView(null);
               editRecipe(recipe);
             }}
           />
@@ -3412,7 +3418,7 @@ function MobileMealCard({
   onRemoveMeal: (id: string) => void;
   onUpdateMeal: (id: string, patch: Partial<AppState["plannedMeals"][number]>) => void;
   onAddLeftovers: (meal: AppState["plannedMeals"][number]) => void;
-  onOpenRecipe: (recipeId: string) => void;
+  onOpenRecipe: (recipeId: string, portions?: PlannedRecipePortions) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [moveDate, setMoveDate] = useState(meal.date);
@@ -3481,7 +3487,7 @@ function MobileMealCard({
     <article className={classNames("mobile-meal-card", expanded && "expanded")}>
       <div className="mobile-meal-summary">
         {recipe ? (
-          <button className="mobile-meal-title" type="button" onClick={() => onOpenRecipe(recipe.id)}>
+          <button className="mobile-meal-title" type="button" onClick={() => onOpenRecipe(recipe.id, meal)}>
             <strong>{title}</strong>
             <span>{meta}</span>
             {additions.length > 0 ? <small>With {additions.join(", ")}</small> : null}
@@ -3705,7 +3711,7 @@ function PlannerView({
   onUpdateMeal: (id: string, patch: Partial<AppState["plannedMeals"][number]>) => void;
   onAddLeftovers: (meal: AppState["plannedMeals"][number]) => void;
   onOpenMealPicker: (date: string, slot: MealSlot) => void;
-  onOpenRecipe: (recipeId: string) => void;
+  onOpenRecipe: (recipeId: string, portions?: PlannedRecipePortions) => void;
   onMoveWeek: (direction: -1 | 1) => void;
   onSetPlannerStart: (date: string) => void;
   onSetPlannerDayCount: (dayCount: 7 | 14) => void;
@@ -3748,6 +3754,7 @@ function PlannerView({
       const recipe = preserved.meal.recipeId ? recipes.find((item) => item.id === preserved.meal.recipeId) : undefined;
       return {
         key: `preserved:${preserved.meal.id}`,
+        portions: preserved.meal,
         date: preserved.meal.date,
         title: recipe?.title ?? preserved.meal.manualTitle ?? "Planned dinner",
         recipeId: recipe?.id,
@@ -3770,6 +3777,7 @@ function PlannerView({
       const additions = [...choiceNames, ...sideNames];
       return {
         key: `generated:${entry.date}:${entry.recipeId}`,
+        portions: { ...entry, peopleCount: entry.peopleCount ?? defaultPeople },
         date: entry.date,
         title: recipe?.title ?? "Suggested dinner",
         recipeId: recipe?.id,
@@ -3794,7 +3802,7 @@ function PlannerView({
     return [...plannedRows, ...unfilledRows].sort(
       (left, right) => left.date.localeCompare(right.date) || Number(right.preserved) - Number(left.preserved)
     );
-  }, [autoPlanPreview, recipes, dinnerAttendance, resolvePlanningDefaults]);
+  }, [autoPlanPreview, recipes, dinnerAttendance, resolvePlanningDefaults, defaultPeople]);
   const autoPlanUnfilledCount = autoPlanPreviewRows.filter((row) => row.badges.includes("Unfilled")).length;
 
   useEffect(() => {
@@ -4042,15 +4050,10 @@ function PlannerView({
               const note = dayNotes[dateKey]?.trim();
 
               return (
-                <button
+                <div
                   className={classNames("mobile-overview-day", index === 7 && "second-week", dateKey === todayKey && "is-today")}
                   aria-current={dateKey === todayKey ? "date" : undefined}
-                  type="button"
                   key={dateKey}
-                  onClick={() => {
-                    setSelectedMobileDate(dateKey);
-                    setMobilePlannerMode("day");
-                  }}
                 >
                   <span className="mobile-overview-date">
                     <strong>{mobileWeekdayFormatter.format(date)}</strong>
@@ -4062,20 +4065,25 @@ function PlannerView({
                     {mealsForDay.length > 0 ? (
                       mealsForDay.map((meal) => {
                         const recipe = meal.recipeId ? recipes.find((item) => item.id === meal.recipeId) : undefined;
+                        const Row = recipe ? "button" : "span";
                         return (
-                          <span className="mobile-overview-meal" key={meal.id}>
+                          <Row className="mobile-overview-meal" key={meal.id} type={recipe ? "button" : undefined}
+                            onClick={recipe ? () => onOpenRecipe(recipe.id, meal) : undefined}>
                             <em>{labelMealSlot(meal.slot)}</em>
                             <strong>{recipe?.title ?? meal.manualTitle}</strong>
                             <b>{meal.peopleCount}</b>
-                          </span>
+                          </Row>
                         );
                       })
                     ) : (
                       <span className="mobile-overview-empty">No meals planned</span>
                     )}
                   </span>
-                  <ChevronRight size={18} />
-                </button>
+                  <button type="button" className="overview-edit-day" aria-label={`Edit ${dateFormatter.format(date)}`}
+                    onClick={() => { setSelectedMobileDate(dateKey); setMobilePlannerMode("day"); }}>
+                    <ChevronRight size={18} />
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -4345,7 +4353,7 @@ function PlannerView({
                     <time dateTime={row.date}>{dateFormatter.format(new Date(`${row.date}T12:00:00`))}</time>
                     <div className="auto-plan-meal">
                       {row.recipeId ? (
-                        <button type="button" onClick={() => onOpenRecipe(row.recipeId as string)}>{row.title}</button>
+                        <button type="button" onClick={() => onOpenRecipe(row.recipeId as string, row.portions)}>{row.title}</button>
                       ) : (
                         <strong>{row.title}</strong>
                       )}
@@ -4529,7 +4537,7 @@ function PlannerView({
                             }}
                           >
                             {recipe ? (
-                              <button className="meal-card-main" onClick={() => onOpenRecipe(recipe.id)}>
+                              <button className="meal-card-main" onClick={() => onOpenRecipe(recipe.id, meal)}>
                                 <strong>{title}</strong>
                                 <span>{mealMeta}</span>
                               </button>
@@ -5070,6 +5078,7 @@ function RecipePickerButton({
 
 function RecipeDetailModal({
   recipe,
+  portions,
   imageUrl,
   reaction,
   popularity,
@@ -5081,17 +5090,19 @@ function RecipeDetailModal({
   imageUrl?: string;
   reaction?: RecipeReaction;
   popularity?: RecipePopularitySummary;
+  portions?: PlannedRecipePortions;
   onSetReaction: (reaction?: RecipeReaction) => void;
   onClose: () => void;
   onEditRecipe: (recipe: Recipe) => void;
 }) {
   const totalMinutes = totalRecipeMinutes(recipe);
+  const ingredients = portions ? plannedRecipeIngredients(recipe, portions) : recipe.ingredients;
   const sourceLabel = recipe.source && !isHttpUrl(recipe.source) ? recipe.source : undefined;
   const sourceUrl = recipe.sourceUrl ?? (recipe.source && isHttpUrl(recipe.source) ? recipe.source : undefined);
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section className="modal-panel recipe-detail-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+      <section className="modal-panel recipe-detail-modal" role="dialog" aria-label={recipe.title} aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
         <div className="modal-heading">
           <div>
             <p className="eyebrow">Recipe</p>
@@ -5113,7 +5124,7 @@ function RecipeDetailModal({
         <div className="recipe-meta-row">
           <span>
             <Users size={16} />
-            Serves {recipe.servings}
+            {portions ? `${portions.peopleCount} planned portion${portions.peopleCount === 1 ? "" : "s"}` : `Serves ${recipe.servings}`}
           </span>
           <span>{recipe.mealTypes.map(labelMealSlot).join(", ")}</span>
           <span>
@@ -5165,13 +5176,14 @@ function RecipeDetailModal({
         <div className="recipe-detail-grid">
           <section>
             <h3>Ingredients</h3>
+            {portions?.peopleCount === 0 && <p>{portions.notes === "Leftovers" ? "Leftovers: no extra ingredients to cook." : "No portions planned for this meal."}</p>}
             <ul className="ingredient-list">
-              {recipe.ingredients.map((ingredient) => (
+              {ingredients.map((ingredient) => (
                 <li key={ingredient.id}>
-                  <span>{ingredient.quantity ? `${ingredient.quantity} ` : ""}{ingredient.unit ? `${ingredient.unit} ` : ""}</span>
+                  <span>{ingredient.quantity !== undefined ? `${cookingQuantity(ingredient.quantity)} ` : ""}{ingredient.unit ? `${ingredient.unit} ` : ""}{ingredient.packSize && ingredient.packUnit ? `(${ingredient.packSize} ${ingredient.packUnit} each) ` : ""}</span>
                   {ingredient.name}
                   {(ingredient.role ?? "required") !== "required" ? (
-                    <small className="ingredient-role-badge">{ingredient.role === "side" ? "side" : "choose in planner"}</small>
+                    <small className="ingredient-role-badge">{ingredient.role === "side" ? "side" : portions ? "selected" : "choose in planner"}</small>
                   ) : null}
                 </li>
               ))}
@@ -5179,6 +5191,7 @@ function RecipeDetailModal({
           </section>
           <section>
             <h3>Method</h3>
+            {portions && portions.peopleCount !== recipe.servings && <small>Original method for {recipe.servings} portions.</small>}
             <ol className="method-list">
               {recipe.instructions.map((step, index) => (
                 <li key={`${index}-${step.slice(0, 12)}`}>{step}</li>
