@@ -54,6 +54,14 @@ For external testers, enable the Email provider and **Allow new users to sign up
 
 In Weekwise, select **Account** (or **Settings**) > **Create account**, enter an email address and open the confirmation link. A new, uninvited email gets its own household and a blank plan; an invited email joins the invited household. Returning users choose **Sign in**. To try a separate account on a shared device, use a separate browser profile; signing out leaves the local backup on that device.
 
+**Email confirmation links:** Deploy the confirmation page first. In Supabase Authentication > Email Templates, update **both Confirm signup and Magic link**. Replace the link using `{{ .ConfirmationURL }}` with:
+
+```html
+<a href="{{ .RedirectTo }}#token_hash={{ .TokenHash }}&amp;type=email">Continue to Weekwise</a>
+```
+
+The app supplies its exact allowed `/auth/callback` as RedirectTo. Do not leave another ConfirmationURL link in the email. Disable click tracking for authentication emails. Opening the new link shows a button; only pressing it redeems the token. Old emails are unchanged. After deploying, test with a fresh email to an external address: preview the link, open it in the intended browser, confirm once, and check that Weekwise shows the correct account.
+
 Bundled Weekwise recipes are available in every household. Recipes that existed before this upgrade are shared on the first upgraded load so the current library carries across. A new recipe saved as **All households** is published to `shared_recipe_catalog`; **This household** keeps it in the active household only. Ratings are stored per signed-in user in `recipe_reactions`. Other households see totals, never who submitted a rating.
 
 Uploaded meal pictures are kept in the private `recipe-images` Supabase Storage bucket rather than embedded in the snapshot. This prevents browser storage limits as the recipe library grows. Existing embedded recipe photos are moved into the bucket automatically after the user signs in. Recipe URLs can continue to use the source page's image URL without uploading a copy.

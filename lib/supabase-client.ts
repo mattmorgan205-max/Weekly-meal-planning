@@ -11,7 +11,8 @@ export function getSupabaseClient() {
     auth: {
       persistSession: true,
       autoRefreshToken: true,
-      detectSessionInUrl: true,
+      // The confirmation page is the sole consumer of its one-time credentials.
+      detectSessionInUrl: typeof window === "undefined" || !/^\/auth\/callback\/?$/.test(window.location.pathname),
       ...(typeof window !== "undefined" ? { storage: window.localStorage } : {})
     }
   });
