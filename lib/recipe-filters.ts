@@ -2,6 +2,7 @@ import type { Recipe } from "./domain";
 import { canonicalTag, displayRecipeTags, knownTotalMinutes, preferenceTags, sourceTags } from "./recipe-tags";
 
 export type RecipeFilters = {
+  visibility?: "" | "household" | "global";
   time: "all" | "15" | "30" | "60" | "quick" | "30-60" | "over-60";
   protein: "all" | "vegetarian" | "chicken" | "pork" | "beef" | "fish" | "lamb" | "duck" | "other meat";
   favoritesOnly: boolean;
@@ -18,10 +19,12 @@ export type RecipeFilters = {
 export const emptyRecipeFilters: RecipeFilters = { time: "all", protein: "all", favoritesOnly: false, tag: "" };
 
 export function hasRecipeFilters(filters: RecipeFilters) {
+  if (filters.visibility) return true;
   return filters.time !== "all" || filters.protein !== "all" || filters.favoritesOnly || Boolean(filters.tag || filters.diet || filters.dish || filters.method || filters.practical || filters.source || filters.familiarOnly || filters.sophia);
 }
 
 export function matchesRecipeFilters(recipe: Recipe, filters: RecipeFilters) {
+  if (filters.visibility && (recipe.visibility ?? "household") !== filters.visibility) return false;
   const minutes = knownTotalMinutes(recipe);
   if (["15", "30", "60"].includes(filters.time) && !(minutes > 0 && minutes <= Number(filters.time))) return false;
   if (filters.time === "quick" && !(minutes > 0 && minutes < 30)) return false;

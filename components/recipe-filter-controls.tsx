@@ -35,6 +35,13 @@ export function RecipeFilterControls({ value, onChange, tags }: {
         </select>
       </label>
       {select("Dish", "dish", tagGroups.Dish)}
+      <label>Recipe library
+        <select value={value.visibility ?? ""} onChange={event => onChange({ ...value, visibility: event.target.value as RecipeFilters["visibility"] })}>
+          <option value="">All recipes</option>
+          <option value="household">This household only</option>
+          <option value="global">All households only</option>
+        </select>
+      </label>
       <label className="toggle-line"><input type="checkbox" checked={value.favoritesOnly}
         onChange={(event) => onChange({ ...value, favoritesOnly: event.target.checked })} />Favourites</label>
       <button className="icon-button" type="button" title="Clear meal filters" aria-label="Clear meal filters"

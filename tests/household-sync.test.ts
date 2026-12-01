@@ -69,6 +69,14 @@ test("delete versus edit cannot silently discard an item", () => {
   assert.deepEqual(mergeHousehold(b, l, r).conflicts, ["recipes[x]"]);
   assert.deepEqual(mergeHousehold(b, l, r, "remote").state, r);
 });
+
+test("returning to a household merges hidden slots individually, including a legacy missing setting", () => {
+  const settings = (...hiddenSlots: string[]) => ({ settings: { hiddenSlots } });
+  assert.deepEqual(mergeHousehold({ settings: {} }, settings(), settings("snack")).state, settings("snack"));
+  const merged = mergeHousehold(settings("snack"), settings(), settings("snack", "breakfast"));
+  assert.deepEqual(merged.conflicts, []);
+  assert.deepEqual(merged.state, settings("breakfast"));
+});
 test("ordered methods conflict rather than mixing steps; timestamps do not", () => {
   const b = { instructions: ["One"], updatedAt: "2026-01-01" };
   const l = { instructions: ["Local"], updatedAt: "2026-01-02" };

@@ -19,6 +19,11 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const browser = await chromium.launch({ headless: true, channel: 'chrome' });
   const errors = [];
   let snapshot, writes = 0, blocked = new Set();
+  const otherId = '20000000-0000-0000-0000-000000000002';
+  const otherHouse = '10000000-0000-0000-0000-000000000002';
+  const second = { ...session, user: { ...user, id: otherId, email: 'second@example.test' },
+    access_token: token.replace(token.split('.')[1], Buffer.from(JSON.stringify({sub:otherId,exp:session.expires_at})).toString('base64url')) };
+  let otherSnapshot, inviteRole, otpAddress;
   try {
     const bootstrap = await browser.newPage();
     await bootstrap.route(`https://${host}/**`, route => route.fulfill({json: {message:'No test session'}, status:401}));
@@ -28,6 +33,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     fixture.plannedMeals = []; fixture.dayNotes = {}; fixture.settings.householdName = 'Test household';
     fixture.recipes = [fixture.recipes[0]];
     snapshot = { state: fixture, version: 1, applied: false };
+    otherSnapshot = structuredClone(snapshot);
+    otherSnapshot.state.settings.householdName = 'Separate home';
     await bootstrap.close();
     const pages = [];
     for (let index = 0; index < 3; index++) {
@@ -35,10 +42,23 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       await context.route(`https://${host}/**`, async route => {
         const request = route.request(), path = new URL(request.url()).pathname;
         if (blocked.has(index)) return route.abort('internetdisconnected');
+        const isSecond = request.headers().authorization === 'Bearer ' + second.access_token;
+        if (isSecond && path === '/auth/v1/user') return route.fulfill({json:second.user});
+        if (isSecond && path.endsWith('/bootstrap_weekwise_households')) return route.fulfill({json:[{id:otherHouse,name:'Separate home',role:'owner'}]});
+        if (path.endsWith('/invite_weekwise_household_member')) { inviteRole = request.postDataJSON().invite_role; return route.fulfill({status:204}); }
+        if (path === '/auth/v1/otp') { otpAddress = request.postDataJSON().email; return route.fulfill({json:{}}); }
         if (path === '/auth/v1/user') return route.fulfill({json:user});
         if (path.endsWith('/bootstrap_weekwise_households')) return route.fulfill({json:[{id:household,name:'Test household',role:'owner'}]});
         if (path.endsWith('/sync_weekwise_household')) {
           const body = request.postDataJSON();
+          assert.equal(body.target_id, isSecond ? otherHouse : household);
+          if (isSecond) {
+            if (body.new_state && body.expected_revision === otherSnapshot.version) {
+              otherSnapshot = {state:structuredClone(body.new_state),version:otherSnapshot.version+1,applied:true};
+              return route.fulfill({json:otherSnapshot});
+            }
+            return route.fulfill({json:{...otherSnapshot,applied:false}});
+          }
           if (body.new_state && body.expected_revision === snapshot.version) {
             snapshot = {state:structuredClone(body.new_state),version:snapshot.version+1,applied:true}; writes++;
             return route.fulfill({json:snapshot});
@@ -47,10 +67,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
         }
         return route.fulfill({json:[]});
       });
-      await context.addInitScript(({key,session,fixture}) => {
-        localStorage.setItem(key,JSON.stringify(session));
+      await context.addInitScript(({key,session,second,fixture}) => {
+        localStorage.setItem(key,JSON.stringify(sessionStorage.getItem('test-account') === 'second' ? second : session));
         if (!localStorage.getItem('weekwise-meal-planner-v1')) localStorage.setItem('weekwise-meal-planner-v1',JSON.stringify(fixture));
-      }, {key,session,fixture});
+      }, {key,session,second,fixture});
       const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
       await page.goto(url); await page.locator('header .sync-badge').filter({hasText:'Saved'}).waitFor(); pages.push(page);
     }
@@ -128,6 +148,30 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     if (snapshot.state.recipes.find(recipe => recipe.id === fixture.recipes[0].id).servings !== 7) console.log((await pages[1].locator('body').innerText()).slice(0,12000));
     assert.equal(snapshot.state.recipes.find(recipe => recipe.id === fixture.recipes[0].id).title,'Concurrent soup');
     assert.equal(snapshot.state.recipes.find(recipe => recipe.id === fixture.recipes[0].id).servings,7);
+    const page = pages[0];
+    await page.getByRole('button',{name:'Settings',exact:true}).click();
+    await page.getByRole('textbox',{name:/^Name for /}).first().fill('Casey');
+    await page.getByRole('button',{name:'Snack',exact:true}).click();
+    for (const role of ['viewer','editor']) {
+      const email = role + '@example.test';
+      await page.getByPlaceholder('person@example.com').fill(email);
+      await page.locator('.household-invite-form select').selectOption(role);
+      await page.getByRole('button',{name:'Invite',exact:true}).click();
+      await page.getByRole('status').filter({hasText:'Sign-in email requested for '+email}).waitFor();
+      assert.equal(inviteRole, role); assert.equal(otpAddress, email);
+    }
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('weekwise-meal-planner-v1')).settings.hiddenSlots.includes('snack'));
+    await page.getByRole('button',{name:'Sync now'}).click();
+    await page.locator('header .sync-badge').filter({hasText:'Saved'}).waitFor();
+    for (const identity of ['second','first']) {
+      await page.evaluate(id => sessionStorage.setItem('test-account',id),identity);
+      await page.reload();
+      await page.locator('header .sync-badge').filter({hasText:'Saved'}).waitFor();
+      assert.equal(await page.getByRole('textbox',{name:'Name for Casey',exact:true}).count(),identity === 'first' ? 1 : 0);
+      assert.equal(await page.locator('.sync-conflict-notice').count(),0);
+    }
+    assert.ok(snapshot.state.settings.hiddenSlots.includes('snack'));
+    assert.ok(!otherSnapshot.state.settings.hiddenSlots.includes('snack'));
     assert.deepEqual(errors,[]);
     console.log(`Browser checks passed: three sessions, independent edits, conflict comparison/resolution, mobile layout, offline reload, closed-tab recovery, offline restart edits and open recipe editor merging. ${writes} accepted saves.`);
   } finally { await browser.close(); }

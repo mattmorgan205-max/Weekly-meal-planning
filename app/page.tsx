@@ -120,6 +120,7 @@ import { installReviewedCookbookPack } from "@/lib/reviewed-cookbook-recipes";
 import { installGreenRoastingTinRecipePack } from "@/lib/green-roasting-tin-recipes";
 import { catalogRecipeForHousehold, recipeForCatalog, shouldReplaceRecipeWithCatalog, mergeEditedRecipe } from "@/lib/recipe-sync";
 import { getSupabaseClient } from "@/lib/supabase-client";
+import { readJournal, writeJournal } from "@/lib/sync-journal";
 import type { User } from "@supabase/supabase-js";
 import { AccountAccess } from "@/components/AccountAccess";
 import { HouseholdSync, jsonState, same, mergeHousehold, type Checkpoint, type Snapshot, type ConflictDetail } from "@/lib/household-sync";
@@ -1304,8 +1305,8 @@ export default function Home() {
   const supabaseConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 
   useEffect(() => {
-    stateRef.current = state;
-    if (!hasHydratedLocalState) return;
+    // A previous render's effect must never re-journal state after switching accounts.
+    if (!hasHydratedLocalState || stateRef.current !== state) return;
     householdSyncRef.current?.remember();
     const saved = writeLocalStorage(storageKey, JSON.stringify(state));
     const pendingDraft = pendingSavedDraftRef.current;
@@ -2870,28 +2871,10 @@ export default function Home() {
     // across reloads without mixing households or clobbering another open tab.
     let tab = sessionStorage.getItem("weekwise-sync-tab");
     if (!tab) { tab = crypto.randomUUID(); sessionStorage.setItem("weekwise-sync-tab", tab); }
-    const key = `weekwise-sync-v2:${account}:${legacy ? "legacy" : "household"}:${userId}:${tab}`;
-    let checkpoint: Checkpoint | undefined;
-    let recoveredKey: string | undefined;
-    let recoveredRaw: string | undefined;
-    try {
-      const parseCheckpoint = (raw: string | null): Checkpoint | undefined => {
-        try {
-          const saved = JSON.parse(raw ?? "null");
-          if (saved && Number.isSafeInteger(saved.version) && saved.version >= 0 && saved.local?.recipes && (saved.base === null || saved.base?.recipes)) return saved;
-        } catch { /* A damaged journal must not prevent reading other backups. */ }
-      };
-      checkpoint = parseCheckpoint(localStorage.getItem(key));
-      if (!checkpoint) {
-        const prefix = `weekwise-sync-v2:${ownerKey}:`;
-        const pending = Object.keys(localStorage).filter(name => name.startsWith(prefix)).flatMap(name => {
-          const raw = localStorage.getItem(name), saved = parseCheckpoint(raw);
-          return raw && saved && !same(saved.base, saved.local) ? [{ name, raw, saved }] : [];
-        }).sort((a, b) => (b.saved.savedAt ?? 0) - (a.saved.savedAt ?? 0));
-        if (pending[0]) { checkpoint = pending[0].saved; recoveredKey = pending[0].name; recoveredRaw = pending[0].raw; }
-      }
-    } catch { setCloudMessage("Could not read the sync journal. The previous local backup has been retained."); }
-    writeLocalStorage(backupStorageKey, JSON.stringify({ backedUpAt: new Date().toISOString(), reason: "before-safe-sync", appState: stateRef.current }));
+    let journal: Awaited<ReturnType<typeof readJournal>>;
+    let lastJournalState: AppState | undefined;
+    let lastBase: Checkpoint["base"] | undefined;
+    let lastVersion: number | undefined;
     const request = async (version?: number, state?: unknown): Promise<Snapshot> => {
       const catalogRecipes = state && !legacy ? (state as AppState).recipes.filter(recipe => recipe.visibility === "global" && !isBundledGlobalRecipe(recipe.id) && (!recipe.catalogSourceHouseholdId || recipe.catalogSourceHouseholdId === userId)).map(recipeForCatalog) : null;
       const { data, error } = await client.rpc("sync_weekwise_household", { target_id: userId, legacy, expected_revision: version ?? null, new_state: state ?? null, catalog_recipes: catalogRecipes });
@@ -2909,10 +2892,18 @@ export default function Home() {
         if (!same(jsonState(stateRef.current), jsonState(next))) { stateRef.current = next; setState(next); }
       },
       persist: value => {
-        if (!writeLocalStorage(key, JSON.stringify({ ...value, savedAt: Date.now() }))) throw new Error("Device storage is full. Keep this tab open until your changes are synced.");
-        if (recoveredKey && same(value.base, value.local) && localStorage.getItem(recoveredKey) === recoveredRaw) {
-          localStorage.removeItem(recoveredKey); recoveredKey = undefined;
-        }
+        if (!journal || (lastJournalState === stateRef.current && lastBase === value.base && lastVersion === value.version)) return;
+        lastJournalState = stateRef.current; lastBase = value.base; lastVersion = value.version;
+        const current = lastJournalState;
+        void writeJournal(journal.key, value, journal.recovered).catch(() => {
+          if (lastJournalState !== current) return;
+          lastJournalState = undefined;
+          window.setTimeout(() => {
+            if (session.active && !session.conflict && !same(session.base, jsonState(stateRef.current)) && !lastJournalState) {
+              setSyncStatus("error"); setCloudMessage("This device could not back up your pending edits. Keep this tab open and retry sync.");
+            }
+          }, 2500);
+        });
       },
       report: (status, message) => {
         if (householdSyncRef.current !== session) return;
@@ -2923,7 +2914,10 @@ export default function Home() {
     });
     householdSyncRef.current = session;
     try {
-      await session.open(jsonState(initial), checkpoint);
+      journal = await readJournal(ownerKey, tab);
+      if (householdSyncRef.current !== session || !session.active) return;
+      if (!journal.recovered && !keepDeviceState) { stateRef.current = initial; setState(initial); }
+      await session.open(jsonState(initial), journal.recovered?.value);
       if (householdSyncRef.current !== session) return;
       writeLocalStorage("weekwise-local-owner", ownerKey);
       cloudLoadedRef.current = true; setCloudLoaded(true);
@@ -3029,16 +3023,28 @@ export default function Home() {
     const client = getSupabaseClient();
     const householdId = cloudHouseholdIdRef.current;
     if (!client || !householdId || !multiHouseholdReadyRef.current) {
-      return setCloudMessage("Run supabase/multi-household.sql before inviting household members.");
+      return { ok: false, message: "Household invitations are not available on this connection." };
     }
     setCloudBusy(true);
-    const { error } = await client.rpc("invite_weekwise_household_member", {
-      target_household_id: householdId,
-      invite_email: email,
-      invite_role: role
-    });
-    setCloudBusy(false);
-    setCloudMessage(error ? error.message : `Invited ${email.trim().toLowerCase()} as ${role}.`);
+    const address = email.trim().toLowerCase();
+    let granted = false;
+    try {
+      if (address === sessionUserRef.current?.email?.toLowerCase()) throw new Error("You already own this household.");
+      const { error } = await client.rpc("invite_weekwise_household_member", {
+        target_household_id: householdId, invite_email: address, invite_role: role
+      });
+      if (error) throw new Error(error.message);
+      granted = true;
+      const { error: mailError } = await client.auth.signInWithOtp({ email: address, options: {
+        shouldCreateUser: true, emailRedirectTo: window.location.origin + "/auth/callback",
+        data: { weekwise_fresh_household: true }
+      } });
+      if (mailError) throw new Error(mailError.status === 429 ? "Email rate limit reached. Wait before retrying." : mailError.message);
+      return { ok: true, message: `Sign-in email requested for ${address}. After signing in, they can select the household in Settings.` };
+    } catch (error) {
+      return { ok: false, message: (granted ? "Access saved, but the email request failed. " : "") +
+        (error instanceof Error ? error.message : "Check your connection and try again.") };
+    } finally { setCloudBusy(false); }
   }
 
   async function signOutCloud() {
@@ -3315,8 +3321,8 @@ export default function Home() {
           <>
           {returnToGuided && <button className="icon-text-button" onClick={() => { setActiveView("guided"); setReturnToGuided(false); }}><ChevronLeft size={16} />Return to guided shop</button>}
           {supabaseConfigured && !cloudUser && <AccountAccess />}
-          <HouseholdDinersEditor diners={state.settings.diners ?? []} onChange={diners => updateState(current => changeDiners(current, diners))} />
-          <SettingsView
+          <HouseholdDinersEditor expanded readOnly={cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer")} diners={state.settings.diners ?? []} onChange={diners => updateState(current => changeDiners(current, diners))} />
+          <SettingsView key={`${cloudUser}:${activeHouseholdId}`}
             settings={state.settings}
             commonExtraProfileKey={commonExtraProfileKey}
             onSaveOccasionalItems={saveOccasionalItems}
@@ -4902,7 +4908,7 @@ function RecipeLibrary({
               </div>
               <p>{recipe.mealTypes.map(labelMealSlot).join(", ")} · {recipe.ingredients.length} ingredients · serves {recipe.servings}</p>
               <div className="tag-row">
-                <span>{recipe.visibility === "global" ? "all households" : "this household"}</span>
+                <span className={recipe.visibility !== "global" ? "household-only-tag" : undefined}>{recipe.visibility === "global" ? "all households" : "this household"}</span>
                 {displayRecipeTags(recipe).slice(0, 4).map((tag) => (
                   <span key={tag}>{tag}</span>
                 ))}
@@ -5148,7 +5154,7 @@ function RecipeDetailModal({
         </div>
 
         <div className="tag-row">
-          <span>{recipe.visibility === "global" ? "all households" : "this household"}</span>
+          <span className={recipe.visibility !== "global" ? "household-only-tag" : undefined}>{recipe.visibility === "global" ? "all households" : "this household"}</span>
           {[...displayRecipeTags(recipe), ...preferenceTags(recipe), ...sourceTags(recipe)].map((tag) => (
             <span key={tag}>{tag}</span>
           ))}
@@ -6713,12 +6719,13 @@ function SettingsView({
   onLoadCloud: () => void;
   onSwitchHousehold: (householdId: string) => void | Promise<void>;
   onCreateHousehold: (name: string) => void | Promise<void>;
-  onInviteHouseholdMember: (email: string, role: Exclude<CloudHouseholdRole, "owner">) => void | Promise<void>;
+  onInviteHouseholdMember: (email: string, role: Exclude<CloudHouseholdRole, "owner">) => Promise<{ ok: boolean; message: string }>;
   onSignOut: () => void | Promise<void>;
   onResetDemo: () => void;
 }) {
   const [newHouseholdName, setNewHouseholdName] = useState("");
   const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteStatus, setInviteStatus] = useState("");
   const [inviteRole, setInviteRole] = useState<Exclude<CloudHouseholdRole, "owner">>("editor");
   const activeHousehold = households.find((household) => household.id === activeHouseholdId);
 
@@ -6868,8 +6875,11 @@ function SettingsView({
               onSubmit={(event) => {
                 event.preventDefault();
                 if (!inviteEmail.trim()) return;
-                void onInviteHouseholdMember(inviteEmail, inviteRole);
-                setInviteEmail("");
+                setInviteStatus("");
+                void onInviteHouseholdMember(inviteEmail, inviteRole).then(result => {
+                  setInviteStatus(result.message);
+                  if (result.ok) setInviteEmail("");
+                });
               }}
             >
               <input
@@ -6886,6 +6896,7 @@ function SettingsView({
                 <Users size={18} />
                 Invite
               </button>
+              <span role="status">{inviteStatus}</span>
             </form>
           ) : null}
         </section>

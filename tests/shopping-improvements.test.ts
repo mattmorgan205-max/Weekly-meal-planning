@@ -95,6 +95,13 @@ test("quick filter uses total time with strict 30-minute boundary and excludes u
   assert.ok(matchesRecipeFilters(recipe({ prepMinutes: 10, cookMinutes: 15 }), filters));
 });
 
+test("visibility filters hide shared recipes without changing sharing", () => {
+  const shared = recipe({ visibility: "global" }), personal = recipe({ visibility: "household" });
+  for (const [visibility, expected] of [["", [true, true]], ["global", [true, false]], ["household", [false, true]]] as const) {
+    assert.deepEqual([shared, personal].map(r => matchesRecipeFilters(r, { ...emptyRecipeFilters, visibility })), expected);
+  }
+});
+
 test("meal filters combine type, time, favourites and tags", () => {
   const filters = { time: "quick" as const, protein: "chicken" as const, favoritesOnly: true, tag: "familiar" };
   assert.ok(matchesRecipeFilters(recipe({ totalMinutes: 20, favorite: true }), filters));

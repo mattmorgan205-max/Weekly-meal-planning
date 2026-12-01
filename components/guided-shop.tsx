@@ -34,8 +34,8 @@ export function ShopDatesEditor({ shop, extrasCount, onApply }: { shop: GuidedSh
   </div>;
 }
 
-export function HouseholdDinersEditor({ diners, onChange }: { diners: HouseholdDiner[]; onChange: (diners: HouseholdDiner[]) => void }) {
-  return <details className="shop-diners-settings"><summary><Settings size={16} />Household diners</summary>
+export function HouseholdDinersEditor({ diners, onChange, expanded = false, readOnly = false }: { diners: HouseholdDiner[]; onChange: (diners: HouseholdDiner[]) => void; expanded?: boolean; readOnly?: boolean }) {
+  const rows = <fieldset className="diner-fields" disabled={readOnly} aria-label="Household diners">
     {diners.map((diner, index) => <div className="shop-diner-edit" key={diner.id}>
       <label>Name<input aria-label={`Name for ${diner.name}`} value={diner.name} onChange={event => onChange(diners.map(row => row.id === diner.id ? { ...row, name: event.target.value } : row))} /></label>
       <label className="diner-color-control">Colour<input type="color" aria-label={`Colour for ${diner.name || "Unnamed diner"}`} title={`Colour for ${diner.name || "Unnamed diner"}`} value={dinerColor(diner, index)} onChange={event => onChange(diners.map(row => row.id === diner.id ? { ...row, color: event.target.value } : row))} /></label>
@@ -44,7 +44,9 @@ export function HouseholdDinersEditor({ diners, onChange }: { diners: HouseholdD
       <button type="button" className="icon-button danger" title={`Remove diner ${diner.name}`} onClick={() => onChange(diners.filter(row => row.id !== diner.id))}><Trash2 size={16} /></button>
     </div>)}
     <button type="button" className="icon-text-button" onClick={() => onChange([...diners, { id: createId("diner"), name: "New diner", portions: 1, usual: true, color: nextDinerColor(diners) }])}><Plus size={16} />Add diner</button>
-  </details>;
+  </fieldset>;
+  return expanded ? <section className="settings-section"><h2>Household diners</h2>{rows}</section>
+    : <details className="shop-diners-settings"><summary><Settings size={16} />Household diners</summary>{rows}</details>;
 }
 
 export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemove, onAddLeftovers, extras, supplies, review, suggestions, preferenceScores, reactions, onOpenRecipe }: {

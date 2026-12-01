@@ -36,6 +36,12 @@ export function mergeHousehold(base: Json | undefined, local: Json | undefined, 
       return result;
     }
     if (Array.isArray(l) && Array.isArray(r) && (Array.isArray(b) || b === undefined)) {
+      if (path === "settings.hiddenSlots") {
+        // Slot visibility is a set of independent switches, not an ordered list.
+        const baseline = b ?? [];
+        return [...new Set([...r, ...l])].filter(slot =>
+          baseline.includes(slot) ? l.includes(slot) && r.includes(slot) : l.includes(slot) || r.includes(slot));
+      }
       const arrays = [Array.isArray(b) ? b : [], l, r];
       const key = arrays.flat().every(v => object(v) && typeof v.id === "string") ? "id"
         : arrays.flat().every(v => object(v) && typeof v.recipeId === "string") ? "recipeId" : null;
