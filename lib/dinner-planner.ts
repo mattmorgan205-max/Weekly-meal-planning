@@ -29,6 +29,7 @@ export type AutoDinnerPlanRequest = {
   dayNotes?: Record<string, string>;
   dinnerAttendance?: Record<string, DinnerAttendance>;
   excludedRecipeIds?: string[];
+  targetDate?: string; // Fill one vacancy while scoring against the other dinners in the range.
   peopleCount: number;
   recipePreferenceScores?: Record<string, number>;
   recipeReactions?: Record<string, RecipeReaction>;
@@ -609,9 +610,9 @@ export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerP
   }, {});
   const recipeById = new Map(request.recipes.map((recipe) => [recipe.id, recipe]));
   const rangeDinners = request.plannedMeals.filter((meal) => meal.slot === "dinner" && dateSet.has(meal.date));
-  const preservedMeals = request.mode === "fill" ? rangeDinners : rangeDinners.filter(meal => !dinnerNeedsMeal(request.dinnerAttendance?.[meal.date]));
+  const preservedMeals = request.mode === "fill" || request.targetDate ? rangeDinners : rangeDinners.filter(meal => !dinnerNeedsMeal(request.dinnerAttendance?.[meal.date]));
   const occupiedDates = new Set(preservedMeals.map((meal) => meal.date));
-  const openDates = dates.filter((date) => !occupiedDates.has(date) && dinnerNeedsMeal(request.dinnerAttendance?.[date]));
+  const openDates = dates.filter((date) => (!request.targetDate || date === request.targetDate) && !occupiedDates.has(date) && dinnerNeedsMeal(request.dinnerAttendance?.[date]));
   const existingRecipeIds = new Set(preservedMeals.map((meal) => meal.recipeId).filter((id): id is string => Boolean(id)));
   const fixedRecipeDinners: FixedRecipeDinner[] = preservedMeals.flatMap((meal) => {
     const recipe = meal.recipeId ? recipeById.get(meal.recipeId) : undefined;

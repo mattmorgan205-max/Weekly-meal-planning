@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { commonExtraUsageForProfile, draftToRecipe, recipeToDraft, occasionalItemsForProfile, recordCompletedShoppingList, recordManualExtraUsage, seedState, type AppState, type DinnerAttendance, type PlannedMeal, type Recipe, type ShoppingListItem } from "../lib/domain";
-import { addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, resolveSupply, scaleMealPortions, setAttendance, shopDates, shopIsFinalized, shopSignature } from "../lib/guided-shop";
+import { addedShopExtras, dinerIsSelected, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, resolveSupply, scaleMealPortions, setAttendance, shopDates, shopIsFinalized, shopSignature } from "../lib/guided-shop";
 import { buildAutoDinnerPlan } from "../lib/dinner-planner";
-import { addLeftoverMeal, applyGuidedDinnerPreview, calendarDays, calendarRange, mealCalendarDays, mealFromDinnerEntry, mealSource, placeGuidedMeal, removeDinnerPreviewEntry } from "../lib/guided-planning";
+import { addLeftoverMeal, applyGuidedDinnerPreview, buildGuidedCalendarPlan, calendarDays, calendarRange, mealCalendarDays, mealFromDinnerEntry, mealSource, placeGuidedMeal, removeDinnerPreviewEntry } from "../lib/guided-planning";
 import { assignSnackGroup, defaultSnackGroups, setSnackSelection, snackColumn, snackRecipeGroups } from "../lib/snacks";
 import { copyAttendanceToDates } from "../lib/guided-shop";
 import { changeShoppingMatch, correctShoppingIngredients, shopRangeKey } from "../lib/guided-shop";
@@ -695,4 +695,49 @@ test("automatic regular, use-up and refill paths obey confirmed attendance and b
     const refill = buildAutoDinnerPlan({ ...request, useUpIngredients, excludedRecipeIds: ["restricted"] });
     assert.ok(refill.entries.every(entry => entry.recipeId !== "restricted" && [start, "2026-11-24"].includes(entry.date)));
   }
+});
+
+test("a checked diner sharing a portion is still present on both calendars and in dinner restrictions", () => {
+  let s = state();
+  s.settings.diners![1].portions = 0;
+  s.settings.weeklyDefaults = { mon: { lunch: ["adult", "child"], dinner: ["adult", "child"] } };
+  for (const slot of ["lunch", "dinner"] as const) {
+    const row = attendanceForSlot(s, start, slot);
+    assert.ok(dinerIsSelected(row, "child"));
+    assert.equal(attendancePortions(row, 4), 1);
+    assert.ok(row.sophiaEating);
+  }
+  s.dinnerAttendance = { [start]: { ...attendance(true), portions: { adult: 1, child: 0 }, sophiaEating: false } };
+  s.dayNotes[start] = "Sophia nursery";
+  assert.equal(recipeAllowedForState(s, recipe("spicy", true), start), false);
+  s = setAttendance(s, start, { ...attendance(false), portions: { adult: 1 } });
+  assert.equal(dinerIsSelected(attendanceForSlot(s, start, "dinner"), "child"), false);
+  assert.ok(recipeAllowedForState(s, recipe("spicy", true), start));
+});
+
+test("building directly into two calendar weeks and refilling one date respect the rest of the shop", () => {
+  let s = state();
+  const last = "2026-12-06", otherGap = "2026-12-02";
+  s.guidedShop = createShop(start, last);
+  s.recipes = Array.from({ length: 18 }, (_, i) => recipe("meal-" + i));
+  s.recipes.push(recipe("spicy", true), recipe("disliked"));
+  s.settings.weeklyDefaults = { mon: { dinner: ["adult", "child"] }, sun: { dinner: [] } };
+  s.plannedMeals = [{ ...meal("lunch"), slot: "lunch" }, { ...meal("yesterday"), recipeId: "meal-0", date: "2026-11-22" }];
+  const request = { startDate: start, endDate: last, mode: "fill" as const, recipeReactions: { disliked: "not_again" as const } };
+  const plan = buildGuidedCalendarPlan(s, request)!;
+  assert.equal(plan.entries.length, 12);
+  s = applyGuidedDinnerPreview(s, plan);
+  const first = s.plannedMeals.find(m => m.slot === "dinner" && m.date === start)!;
+  assert.equal(first.peopleCount, 1.5);
+  assert.notEqual(first.recipeId, "spicy");
+  assert.equal(buildGuidedCalendarPlan(s, request)!.entries.length, 0);
+  s = removeMealFromPlan(s, first.id, true);
+  s = removeMealFromPlan(s, s.plannedMeals.find(m => m.date === otherGap)!.id, true);
+  const refill = buildGuidedCalendarPlan(s, { ...request, mode: "replace", targetDate: start })!;
+  assert.deepEqual(refill.entries.map(e => e.date), [start]);
+  assert.ok(![first.recipeId, "meal-0", "disliked", "spicy", ...s.plannedMeals.map(m => m.recipeId)].includes(refill.entries[0].recipeId));
+  assert.deepEqual(applyGuidedDinnerPreview(s, refill).plannedMeals.slice(0, -1), s.plannedMeals);
+  assert.equal(buildGuidedCalendarPlan(s, { ...request, targetDate: last })!.entries.length, 0);
+  s.guidedShop!.excludedRecipeIds = s.recipes.map(r => r.id);
+  assert.equal(applyGuidedDinnerPreview(s, buildGuidedCalendarPlan(s, { ...request, targetDate: start })!), s);
 });

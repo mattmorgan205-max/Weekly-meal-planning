@@ -3,7 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, Copy, Settings, UserPlus, UserMinus, X } from "lucide-react";
 import { formatDateKey, type AppState, type DinnerAttendance } from "@/lib/domain";
-import { allDinersSelected, attendanceForSlot, attendancePortions, copyAttendanceToDates, dayNoteForDate, setAttendance, shopDates, toggleAllDiners } from "@/lib/guided-shop";
+import { allDinersSelected, attendanceForSlot, attendancePortions, copyAttendanceToDates, dayNoteForDate, dinerIsSelected, setAttendance, shopDates, toggleAllDiners } from "@/lib/guided-shop";
 import { mealCalendarDays } from "@/lib/guided-planning";
 import { DinerSwatch } from "./diner-badge";
 
@@ -22,7 +22,6 @@ export function DinerCalendar({ state, updateState, children }: {
   function change(date: string, slot: Slot, patch: Partial<DinnerAttendance>) {
     updateState(current => {
       const next = { ...attendanceForSlot(current, date, slot), ...patch, confirmed: true };
-      next.sophiaEating = (current.settings.diners ?? []).some(diner => diner.name.trim().toLowerCase() === "sophia" && (next.portions[diner.id] ?? 0) > 0);
       return setAttendance(current, date, next, slot);
     });
   }
@@ -43,7 +42,7 @@ export function DinerCalendar({ state, updateState, children }: {
             const allInSlot = allDinersSelected(state, date, [slot]);
             return <div key={slot} className={`diner-calendar-slot ${slot}`} aria-label={`${slot} diners on ${date}`}>
               <div className="diner-calendar-slot-heading"><strong>{slot === "lunch" ? "Lunch" : "Dinner"}</strong>{selected && <span>{portions ? `${portions} portions` : "No diners"}</span>}</div>
-              {selected && <><div className="diner-calendar-people">{diners.map((diner, index) => <label key={diner.id}><input type="checkbox" aria-label={`${diner.name} eating ${slot} on ${date}`} checked={Object.hasOwn(attendance.portions, diner.id)} onChange={event => { const next = { ...attendance.portions }; if (event.target.checked) next[diner.id] = diner.portions; else delete next[diner.id]; change(date, slot, { portions: next }); }} /><DinerSwatch diner={diner} index={index} />{diner.name || "Unnamed diner"}</label>)}</div>
+              {selected && <><div className="diner-calendar-people">{diners.map((diner, index) => <label key={diner.id}><input type="checkbox" aria-label={`${diner.name} eating ${slot} on ${date}`} checked={dinerIsSelected(attendance, diner.id)} onChange={event => { const next = { ...attendance.portions }; if (event.target.checked) next[diner.id] = diner.portions; else delete next[diner.id]; change(date, slot, { portions: next }); }} /><DinerSwatch diner={diner} index={index} />{diner.name || "Unnamed diner"}</label>)}</div>
                 {attendance.guests > 0 && <small>{attendance.guests} guest portions</small>}
                 <div className="diner-calendar-actions"><button className="icon-button" type="button" title={`${allInSlot ? "Deselect" : "Select"} all ${slot} diners on ${date}`} disabled={!diners.length} onClick={() => updateState(current => toggleAllDiners(current, date, [slot]))}>{allInSlot ? <UserMinus size={13} /> : <UserPlus size={13} />}</button><button className="icon-button" type="button" title={`Edit ${slot} portions and guests on ${date}`} onClick={() => setEditing({ date, slot })}><Settings size={13} /></button><button className="icon-button" type="button" title={`Copy ${slot} diners from ${date}`} onClick={() => { setCopy({ date, slot }); setTargets(dates.filter(day => day !== date)); }}><Copy size={13} /></button></div>
               </>}
@@ -63,7 +62,7 @@ export function DinerCalendar({ state, updateState, children }: {
     </section></div>}
     {editing && editAttendance && <div className="modal-backdrop diner-dialog-backdrop"><section className="modal-panel diner-copy-dialog" role="dialog" aria-modal="true" aria-label="Edit diner portions" onKeyDown={event => { if (event.key === "Escape") setEditing(null); }}>
       <div className="section-heading"><h2>{label(editing.date)} {editing.slot}</h2><button autoFocus className="icon-button" type="button" title="Close portions" onClick={() => setEditing(null)}><X size={18} /></button></div>
-      {diners.filter(diner => Object.hasOwn(editAttendance.portions, diner.id)).map(diner => <label key={diner.id}>{diner.name} portions<input type="number" min="0" max="20" step="0.25" value={editAttendance.portions[diner.id]} onChange={event => change(editing.date, editing.slot, { portions: { ...editAttendance.portions, [diner.id]: Math.max(0, Number(event.target.value)) } })} /></label>)}
+      {diners.filter(diner => dinerIsSelected(editAttendance, diner.id)).map(diner => <label key={diner.id}>{diner.name} portions<input type="number" min="0" max="20" step="0.25" value={editAttendance.portions[diner.id]} onChange={event => change(editing.date, editing.slot, { portions: { ...editAttendance.portions, [diner.id]: Math.max(0, Number(event.target.value)) } })} /></label>)}
       <label>Guest portions<input type="number" min="0" max="50" step="0.5" value={editAttendance.guests} onChange={event => change(editing.date, editing.slot, { guests: Math.max(0, Number(event.target.value)) })} /></label>
       <button type="button" className="primary-button" onClick={() => setEditing(null)}>Done</button>
     </section></div>}

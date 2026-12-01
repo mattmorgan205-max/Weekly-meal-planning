@@ -28,9 +28,15 @@ export function defaultDiners(people: number): HouseholdDiner[] {
     id: `diner-${index + 1}`, name: `Person ${index + 1}`, portions: index + 1 > people ? people % 1 : 1, usual: true
   }));
 }
+export function dinerIsSelected(attendance: Pick<DinnerAttendance, "portions">, dinerId: string) {
+  return Object.hasOwn(attendance.portions, dinerId);
+}
+function sophiaSelected(diners: HouseholdDiner[], attendance: Pick<DinnerAttendance, "portions">) {
+  return diners.some(diner => diner.name.trim().toLowerCase() === "sophia" && dinerIsSelected(attendance, diner.id));
+}
 export function defaultAttendance(diners: HouseholdDiner[]): DinnerAttendance {
   return { confirmed: false, portions: Object.fromEntries(diners.filter(diner => diner.usual).map(diner => [diner.id, diner.portions])), guests: 0,
-    sophiaEating: diners.some(diner => diner.usual && diner.portions > 0 && diner.name.trim().toLowerCase() === "sophia") };
+    sophiaEating: diners.some(diner => diner.usual && diner.name.trim().toLowerCase() === "sophia") };
 }
 export function attendancePortions(attendance: DinnerAttendance | undefined, fallback: number) {
   return attendance ? Math.max(0, Object.values(attendance.portions).reduce((sum, value) => sum + Math.max(0, Number(value) || 0), 0) + (Number(attendance.guests) || 0)) : fallback;
@@ -54,7 +60,10 @@ export function attendanceForSlot(state: AppState, date: string, slot: "lunch" |
   const saved = (slot === "lunch" ? state.lunchAttendance : state.dinnerAttendance)?.[date];
   const ids = state.settings.weeklyDefaults?.[weekdayForDate(date)]?.[slot];
   if (!saved?.confirmed && ids !== undefined) return { ...attendanceFromIds(state, ids), dinnerStatus: saved?.dinnerStatus };
-  if (saved) return saved;
+  if (saved) {
+    const sophiaEating = sophiaSelected(state.settings.diners ?? [], saved);
+    return saved.sophiaEating === sophiaEating ? saved : { ...saved, sophiaEating };
+  }
   // Older planned lunches keep their requirements until attendance is explicitly changed.
   if (slot === "dinner" || state.plannedMeals.some(meal => meal.date === date && meal.slot === "lunch")) return defaultAttendance(state.settings.diners ?? defaultDiners(state.settings.defaultPeople));
   return { confirmed: true, portions: {}, guests: 0, sophiaEating: false };
@@ -67,14 +76,14 @@ export function weekdayForDate(date: string): Weekday {
 function attendanceFromIds(state: AppState, ids: string[]): DinnerAttendance {
   const diners = (state.settings.diners ?? defaultDiners(state.settings.defaultPeople)).filter(diner => ids.includes(diner.id));
   return { confirmed: true, portions: Object.fromEntries(diners.map(diner => [diner.id, diner.portions])), guests: 0,
-    sophiaEating: diners.some(diner => diner.name.trim().toLowerCase() === "sophia" && diner.portions > 0) };
+    sophiaEating: diners.some(diner => diner.name.trim().toLowerCase() === "sophia") };
 }
 export function dayNoteForDate(state: AppState, date: string) {
   return state.dayNotes[date] ?? state.settings.weeklyDefaults?.[weekdayForDate(date)]?.note ?? "";
 }
 export function allDinersSelected(state: AppState, date: string, slots: ("lunch" | "dinner")[]) {
   const diners = state.settings.diners ?? defaultDiners(state.settings.defaultPeople);
-  return diners.length > 0 && slots.every(slot => diners.every(diner => Object.hasOwn(attendanceForSlot(state, date, slot).portions, diner.id)));
+  return diners.length > 0 && slots.every(slot => diners.every(diner => dinerIsSelected(attendanceForSlot(state, date, slot), diner.id)));
 }
 export function toggleAllDiners(state: AppState, date: string, slots: ("lunch" | "dinner")[] = ["lunch", "dinner"]) {
   const clear = allDinersSelected(state, date, slots);
@@ -106,7 +115,7 @@ export function refreshDinerPortions(state: AppState, previous?: AppState): AppS
 
 export function setAttendance(state: AppState, date: string, attendance: DinnerAttendance, slot: "lunch" | "dinner" = "dinner"): AppState {
   const key = slot === "lunch" ? "lunchAttendance" : "dinnerAttendance";
-  return { ...state, [key]: { ...state[key], [date]: { ...attendance, portions: { ...attendance.portions } } }, plannedMeals: state.plannedMeals.map(meal =>
+  return { ...state, [key]: { ...state[key], [date]: { ...attendance, sophiaEating: sophiaSelected(state.settings.diners ?? [], attendance), portions: { ...attendance.portions } } }, plannedMeals: state.plannedMeals.map(meal =>
     meal.date === date && meal.slot === slot && meal.portionSource === "diners" && meal.notes !== "Leftovers"
       ? scaleMealPortions(meal, dinnerNeedsMeal(attendance) ? attendancePortions(attendance, state.settings.defaultPeople) + (meal.extraPortions ?? 0) : 0) : meal) };
 }
@@ -273,7 +282,6 @@ export function changeDiners(state: AppState, diners: HouseholdDiner[]): AppStat
   for (const slot of ["lunch", "dinner"] as const) for (const [date, attendance] of Object.entries((slot === "lunch" ? state.lunchAttendance : state.dinnerAttendance) ?? {})) {
     const portions = Object.fromEntries(Object.entries(attendance.portions).filter(([id]) => diners.some(diner => diner.id === id)));
     const updated = attendance.confirmed ? { ...attendance, portions } : { ...defaultAttendance(diners), dinnerStatus: attendance.dinnerStatus };
-    updated.sophiaEating = diners.some(diner => diner.name.trim().toLowerCase() === "sophia" && (updated.portions[diner.id] ?? 0) > 0);
     next = setAttendance(next, date, updated, slot);
   }
   return refreshDinerPortions(next);

@@ -1,6 +1,6 @@
 import { addDays, createId, formatDateKey, type AppState, type PlannedMeal, type Recipe } from "./domain";
-import { attendanceForSlot, attendancePortions, dinnerNeedsMeal, recipeAllowedForState, scaleMealPortions, shopDates } from "./guided-shop";
-import type { AutoDinnerPlanEntry, AutoDinnerPlanResult } from "./dinner-planner";
+import { attendanceForSlot, attendancePortions, dinnerNeedsMeal, planningDefaultsForDates, recipeAllowedForState, scaleMealPortions, shopDates } from "./guided-shop";
+import { buildAutoDinnerPlan, type AutoDinnerPlanRequest, type AutoDinnerPlanEntry, type AutoDinnerPlanResult } from "./dinner-planner";
 
 export function calendarDays(month: string) {
   const first = new Date(`${month.slice(0, 7)}-01T12:00:00`);
@@ -103,6 +103,17 @@ export function applyGuidedDinnerPreview(state: AppState, plan: AutoDinnerPlanRe
     if (plan.mode === "fill" && current.plannedMeals.some(meal => meal.date === entry.date && meal.slot === "dinner")) return current;
     return placeGuidedMeal(current, { kind: "new", meal: mealFromDinnerEntry(entry, current.settings.defaultPeople) }, entry.date).state;
   }, state);
+}
+
+export function buildGuidedCalendarPlan(state: AppState, options: Pick<AutoDinnerPlanRequest,
+  "startDate" | "endDate" | "mode" | "variationSeed" | "targetDate" | "recipePreferenceScores" | "recipeReactions">) {
+  const dates = shopDates(options.startDate, options.endDate), shop = state.guidedShop;
+  if (!shop || !dates.length || options.startDate < shop.startDate || options.endDate > shop.endDate ||
+      (options.targetDate && !dates.includes(options.targetDate)) || state.settings.hiddenSlots.includes("dinner")) return null;
+  const { dayNotes, dinnerAttendance } = planningDefaultsForDates(state, dates);
+  return buildAutoDinnerPlan({ ...options, mode: options.targetDate ? "fill" : options.mode, recipes: state.recipes,
+    plannedMeals: state.plannedMeals, useUpIngredients: state.useUpIngredients, ingredientAliases: state.settings.ingredientAliases,
+    peopleCount: state.settings.defaultPeople, excludedRecipeIds: shop.excludedRecipeIds, dayNotes, dinnerAttendance });
 }
 
 export function removeDinnerPreviewEntry(plan: AutoDinnerPlanResult, entry: AutoDinnerPlanEntry) {
