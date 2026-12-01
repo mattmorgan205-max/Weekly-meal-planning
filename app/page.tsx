@@ -136,7 +136,7 @@ import { assignSnackGroup, defaultSnackGroups, snackColumn } from "@/lib/snacks"
 import { BatchRecipeGroups } from "@/components/batch-recipe-groups";
 import { BatchExtras } from "@/components/batch-extras";
 import { createManualShoppingItemFromLine, oldestShoppingAddFirst } from "@/lib/shopping-extras";
-import { addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
+import { addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
 import type { DinnerAttendance, GuidedShop, SupplyCheck } from "@/lib/domain";
 import { ingredientIncludedInShopping } from "@/lib/domain";
 import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
@@ -3171,7 +3171,6 @@ export default function Home() {
           <GuidedShopView state={planningState} updateState={updateState} onDates={applyShoppingDates}
             onOpenMeal={(date, slot) => { setMealPicker({ date, slot }); setMealPickerQuery(""); }}
             onRemove={removeGuidedMeal} preferenceScores={autoPlannerPreferenceScores} reactions={recipeReactions} onOpenRecipe={openRecipe}
-            suggestions={suggestUseUpRecipes(state.recipes.filter(recipe => recipe.mealTypes.includes("dinner")), state.useUpIngredients, state.settings.ingredientAliases, recipeReactions, autoPlannerPreferenceScores).suggestions}
             onAddLeftovers={addLeftoverLunch}
             extras={<><SnackSelections state={state} updateState={updateState} onOpenRecipe={openRecipe} onManageGroups={() => setAssigningRecipeGroups(true)} onAddRecipe={group => {
               applyDraft({ ...emptyDraft(), mealTypes: [group === "Breakfast" ? "breakfast" : "snack"], snackGroup: group });
@@ -6294,7 +6293,7 @@ function ShoppingView({
       </div>
 
       </>}
-      {mode === "all" && <details className="shopping-supplies"><summary>Check supplies ({requiredItems.length} items, including staples)</summary>{supplies}</details>}
+      {mode === "all" && <details className="shopping-supplies"><summary>Check supplies ({requiredItems.filter(supplyRequirement).length} items, including staples)</summary>{supplies}</details>}
       {mode !== "extras" && reviewActions}
       {mode !== "extras" && <>
       <h2 className="print-shop-heading">Shopping: {rangeStartDate} to {rangeEndDate}</h2>

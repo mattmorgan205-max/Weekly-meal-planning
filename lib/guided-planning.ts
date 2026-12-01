@@ -105,15 +105,32 @@ export function applyGuidedDinnerPreview(state: AppState, plan: AutoDinnerPlanRe
   }, state);
 }
 
-export function buildGuidedCalendarPlan(state: AppState, options: Pick<AutoDinnerPlanRequest,
-  "startDate" | "endDate" | "mode" | "variationSeed" | "targetDate" | "recipePreferenceScores" | "recipeReactions">) {
+type GuidedPlanOptions = Pick<AutoDinnerPlanRequest,
+  "startDate" | "endDate" | "mode" | "variationSeed" | "targetDate" | "recipePreferenceScores" | "recipeReactions" | "selectedUseUpKeys">;
+
+export function guidedPlanRequest(state: AppState, options: GuidedPlanOptions): AutoDinnerPlanRequest | null {
   const dates = shopDates(options.startDate, options.endDate), shop = state.guidedShop;
   if (!shop || !dates.length || options.startDate < shop.startDate || options.endDate > shop.endDate ||
       (options.targetDate && !dates.includes(options.targetDate)) || state.settings.hiddenSlots.includes("dinner")) return null;
   const { dayNotes, dinnerAttendance } = planningDefaultsForDates(state, dates);
-  return buildAutoDinnerPlan({ ...options, mode: options.targetDate ? "fill" : options.mode, recipes: state.recipes,
-    plannedMeals: state.plannedMeals, useUpIngredients: state.useUpIngredients, ingredientAliases: state.settings.ingredientAliases,
-    peopleCount: state.settings.defaultPeople, excludedRecipeIds: shop.excludedRecipeIds, dayNotes, dinnerAttendance });
+  return { ...options, mode: options.targetDate ? "fill" : options.mode, recipes: state.recipes,
+    plannedMeals: state.plannedMeals, useUpIngredients: options.selectedUseUpKeys?.length === 0 ? [] : state.useUpIngredients, ingredientAliases: state.settings.ingredientAliases,
+    peopleCount: state.settings.defaultPeople, excludedRecipeIds: shop.excludedRecipeIds, dayNotes, dinnerAttendance };
+}
+
+export function buildGuidedCalendarPlan(state: AppState, options: GuidedPlanOptions) {
+  const request = guidedPlanRequest(state, options);
+  return request && buildAutoDinnerPlan(request);
+}
+
+export function inGuidedMealCalendar(meal: PlannedMeal, shop: NonNullable<AppState["guidedShop"]>) {
+  return (meal.slot === "lunch" || meal.slot === "dinner") && meal.date >= shop.startDate && meal.date <= shop.endDate;
+}
+
+export function clearGuidedCalendar(state: AppState): AppState {
+  const shop = state.guidedShop;
+  if (!shop) return state;
+  return { ...state, plannedMeals: state.plannedMeals.filter(meal => !inGuidedMealCalendar(meal, shop)) };
 }
 
 export function removeDinnerPreviewEntry(plan: AutoDinnerPlanResult, entry: AutoDinnerPlanEntry) {

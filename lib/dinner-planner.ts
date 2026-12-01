@@ -29,6 +29,7 @@ export type AutoDinnerPlanRequest = {
   dayNotes?: Record<string, string>;
   dinnerAttendance?: Record<string, DinnerAttendance>;
   excludedRecipeIds?: string[];
+  selectedUseUpKeys?: string[];
   targetDate?: string; // Fill one vacancy while scoring against the other dinners in the range.
   peopleCount: number;
   recipePreferenceScores?: Record<string, number>;
@@ -327,7 +328,7 @@ function tieValue(value: string, seed: number) {
   return (hash >>> 0) / 4294967295;
 }
 
-function selectUseUpCandidates(candidates: DinnerCandidate[], targets: UseUpTarget[], seed: number) {
+function rankedUseUpOptions(candidates: DinnerCandidate[], targets: UseUpTarget[], seed: number) {
   if (targets.length === 0) return [];
   const matching = candidates.filter((candidate) => candidate.coveredUseUpIngredients.length > 0);
   if (matching.length === 0) return [];
@@ -352,6 +353,7 @@ function selectUseUpCandidates(candidates: DinnerCandidate[], targets: UseUpTarg
       const second = matching[secondIndex];
       if (first.recipe.id === second.recipe.id) continue;
       const coverage = Array.from(new Set([...first.coveredUseUpIngredients, ...second.coveredUseUpIngredients]));
+      if (coverage.length <= Math.max(first.coveredUseUpIngredients.length, second.coveredUseUpIngredients.length)) continue;
       options.push({
         candidates: [first, second],
         coverage,
@@ -374,11 +376,7 @@ function selectUseUpCandidates(candidates: DinnerCandidate[], targets: UseUpTarg
     return 0;
   });
 
-  const bestSingleCoverage = Math.max(...options.filter((option) => option.candidates.length === 1).map((option) => option.coverage.length));
-  const best = options.find(
-    (option) => option.candidates.length === 1 || option.coverage.length > bestSingleCoverage
-  );
-  return best?.candidates ?? [];
+  return options;
 }
 
 function stateScore(
@@ -522,6 +520,7 @@ function spaceSelectedDinners(selections: SelectedCandidate[], request: AutoDinn
     ];
   }
   function swap(order: SelectedCandidate[], left: number, right: number) {
+    if (request.selectedUseUpKeys?.length && (order[left].useUpChoice || order[right].useUpChoice)) return null;
     if (!candidateAllowedForDate(order[left].candidate, dates[right], request.dayNotes, request.dinnerAttendance) ||
         !candidateAllowedForDate(order[right].candidate, dates[left], request.dayNotes, request.dinnerAttendance)) return null;
     const next = [...order];
@@ -567,32 +566,7 @@ function spaceSelectedDinners(selections: SelectedCandidate[], request: AutoDinn
   return best;
 }
 
-export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerPlanResult {
-  const seed = request.variationSeed ?? 0;
-  const dates = dateKeysBetween(request.startDate, request.endDate);
-  const warnings: string[] = [];
-  const emptySummary: AutoDinnerPlanSummary = {
-    categoryTargets: categoryTargets(0),
-    categoryCounts: emptyCategoryCounts(),
-    quickTarget: 0,
-    quickCount: 0,
-    familiarTarget: 0,
-    familiarCount: 0,
-    recipeDinnerCount: 0
-  };
-
-  if (dates.length === 0) {
-    return {
-      startDate: request.startDate,
-      endDate: request.endDate,
-      mode: request.mode,
-      entries: [],
-      preservedDinners: [],
-      summary: emptySummary,
-      warnings: ["Choose a valid date range of no more than fourteen days."]
-    };
-  }
-
+function dinnerPool(request: AutoDinnerPlanRequest, dates: string[]) {
   const dateSet = new Set(dates);
   const start = dateFromKey(request.startDate)!;
   const previousStart = formatDateKey(addDays(start, -7));
@@ -629,13 +603,6 @@ export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerP
     }];
   });
 
-  const targetRecipeDinnerCount = fixedRecipeDinners.length + openDates.length;
-  const plannedCategoryTargets = categoryTargets(targetRecipeDinnerCount);
-  const quickTarget = Math.min(
-    targetRecipeDinnerCount,
-    targetRecipeDinnerCount <= 7 ? 2 : Math.ceil((targetRecipeDinnerCount * 2) / 7)
-  );
-  const familiarTarget = targetRecipeDinnerCount === 0 ? 0 : Math.ceil(targetRecipeDinnerCount / 7);
   const targets = useUpTargets(request.useUpIngredients, request.ingredientAliases);
   const excludedRecipeIds = new Set(request.excludedRecipeIds ?? []);
   const eligibleRecipes = request.recipes.filter(
@@ -659,8 +626,74 @@ export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerP
   const dateCompatibleCandidates = allCandidates.filter((candidate) =>
     openDates.some((date) => candidateAllowedForDate(candidate, date, request.dayNotes, request.dinnerAttendance))
   );
-  const useUpCandidates = selectUseUpCandidates(dateCompatibleCandidates, targets, seed).slice(0, openDates.length);
+  return { openDates, preservedMeals, fixedRecipeDinners, targets, allCandidates, dateCompatibleCandidates };
+}
+
+// Offer only combinations that can actually be placed, including their optional ingredients and sides.
+export function dinnerUseUpChoices(request: AutoDinnerPlanRequest) {
+  const dates = dateKeysBetween(request.startDate, request.endDate);
+  if (!dates.length || !request.useUpIngredients.some(value => value.trim())) return [];
+  const { openDates, targets, dateCompatibleCandidates } = dinnerPool(request, dates);
+  const choices: { keys: string[]; recipeIds: string[]; covered: string[]; missing: string[] }[] = [];
+  const seen = new Set<string>();
+  for (const option of rankedUseUpOptions(dateCompatibleCandidates, targets, 0)) {
+    const ids = option.candidates.map(candidate => candidate.recipe.id);
+    const signature = JSON.stringify([...ids].sort());
+    if (seen.has(signature)) continue;
+    const placed = assignUseUpCandidatesToDates(option.candidates, openDates, request.dayNotes, request.dinnerAttendance);
+    if (placed.length !== ids.length) continue;
+    seen.add(signature);
+    choices.push({ keys: placed.map(row => row.candidate.key), recipeIds: placed.map(row => row.candidate.recipe.id),
+      covered: targets.filter(t => option.coverage.includes(t.canonicalName)).map(t => t.displayName),
+      missing: targets.filter(t => !option.coverage.includes(t.canonicalName)).map(t => t.displayName) });
+    if (choices.length === 3) break;
+  }
+  return choices;
+}
+
+export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerPlanResult {
+  const seed = request.variationSeed ?? 0;
+  const dates = dateKeysBetween(request.startDate, request.endDate);
+  const warnings: string[] = [];
+  const emptySummary: AutoDinnerPlanSummary = {
+    categoryTargets: categoryTargets(0),
+    categoryCounts: emptyCategoryCounts(),
+    quickTarget: 0,
+    quickCount: 0,
+    familiarTarget: 0,
+    familiarCount: 0,
+    recipeDinnerCount: 0
+  };
+
+  if (dates.length === 0) {
+    return {
+      startDate: request.startDate,
+      endDate: request.endDate,
+      mode: request.mode,
+      entries: [],
+      preservedDinners: [],
+      summary: emptySummary,
+      warnings: ["Choose a valid date range of no more than fourteen days."]
+    };
+  }
+
+  const { openDates, preservedMeals, fixedRecipeDinners, targets, allCandidates, dateCompatibleCandidates } = dinnerPool(request, dates);
+  const targetRecipeDinnerCount = fixedRecipeDinners.length + openDates.length;
+  const plannedCategoryTargets = categoryTargets(targetRecipeDinnerCount);
+  const quickTarget = Math.min(
+    targetRecipeDinnerCount,
+    targetRecipeDinnerCount <= 7 ? 2 : Math.ceil((targetRecipeDinnerCount * 2) / 7)
+  );
+  const familiarTarget = targetRecipeDinnerCount === 0 ? 0 : Math.ceil(targetRecipeDinnerCount / 7);
+  const chosen = request.selectedUseUpKeys;
+  const useUpCandidates = chosen
+    ? chosen.flatMap(key => dateCompatibleCandidates.find(c => c.key === key && c.coveredUseUpIngredients.length) ?? [])
+    : (rankedUseUpOptions(dateCompatibleCandidates, targets, seed)[0]?.candidates ?? []).slice(0, openDates.length);
   const pinnedSelections = assignUseUpCandidatesToDates(useUpCandidates, openDates, request.dayNotes, request.dinnerAttendance);
+  if (chosen && (pinnedSelections.length !== chosen.length || new Set(useUpCandidates.map(c => c.recipe.id)).size !== chosen.length)) {
+    return { startDate: request.startDate, endDate: request.endDate, mode: request.mode, entries: [], preservedDinners: [],
+      summary: emptySummary, warnings: ["That combination no longer fits this plan. Choose another combination and build again."] };
+  }
   const pinnedRecipeIds = new Set(pinnedSelections.map((selection) => selection.candidate.recipe.id));
   const pinnedDates = new Set(pinnedSelections.map((selection) => selection.date));
   const remainingDates = openDates.filter((date) => !pinnedDates.has(date));

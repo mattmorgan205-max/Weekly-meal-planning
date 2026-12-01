@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, Copy, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { addDays, createId, formatDateKey, groceryCategories, type AppState, type GuidedShop, type HouseholdDiner, type MealSlot, type PlannedMeal, type RecipeReaction, type ShoppingListItem, type SupplyCheck } from "@/lib/domain";
-import { changeDiners as updateDiners, createShop, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, type SupplyResult } from "@/lib/guided-shop";
+import { changeDiners as updateDiners, createShop, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
 import { ShopCalendar } from "./shop-calendar";
 import { GuidedMealWorkspace } from "./guided-meal-workspace";
 import { GuidedMealCalendar } from "./guided-meal-calendar";
@@ -49,12 +49,11 @@ export function HouseholdDinersEditor({ diners, onChange, expanded = false, read
     : <details className="shop-diners-settings"><summary><Settings size={16} />Household diners</summary>{rows}</details>;
 }
 
-export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemove, onAddLeftovers, extras, supplies, review, suggestions, preferenceScores, reactions, onOpenRecipe }: {
+export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemove, onAddLeftovers, extras, supplies, review, preferenceScores, reactions, onOpenRecipe }: {
   state: AppState; updateState: UpdateState; onDates: (start: string, end: string) => void;
   onOpenMeal: (date: string, slot: MealSlot) => void; onAddLeftovers: (meal: PlannedMeal) => void;
   onRemove: (id: string) => void;
   extras: ReactNode; supplies: ReactNode; review: ReactNode;
-  suggestions: { recipeIds: string[]; coveredIngredients: string[]; missingIngredients: string[] }[];
   preferenceScores: Record<string, number>; reactions: Record<string, RecipeReaction>; onOpenRecipe: (id: string) => void;
 }) {
   const shop = state.guidedShop!, diners = state.settings.diners ?? [], dates = shopDates(shop.startDate, shop.endDate);
@@ -79,7 +78,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
       <ShopCalendar key={`${shop.startDate}:${shop.endDate}`} shop={shop} plannedMeals={state.plannedMeals} extrasCount={state.manualShoppingItems.filter(item => item.shoppingRangeKey === `${shop.startDate}__${shop.endDate}`).length} onApply={onDates} onPending={setPendingDates} />
       {!pendingDates && dates.length > 0 && <DinerCalendar key={shop.startDate + ":" + shop.endDate} state={state} updateState={updateState}><HouseholdDinersEditor diners={diners} onChange={changeDiners} /></DinerCalendar>}
     </div>}
-    {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} suggestions={suggestions} preferenceScores={preferenceScores} reactions={reactions} onOpenRecipe={onOpenRecipe}>
+    {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} preferenceScores={preferenceScores} reactions={reactions} onOpenRecipe={onOpenRecipe}>
       {controls => <GuidedMealCalendar state={state} updateState={updateState} controls={controls} onOpenMeal={onOpenMeal} onOpenRecipe={onOpenRecipe} onRemove={onRemove} onAddLeftovers={onAddLeftovers} />}
     </GuidedMealWorkspace>}
     {step === 2 && extras}{step === 3 && supplies}{step === 4 && review}
@@ -94,7 +93,7 @@ export function SupplyCheckList({ items, shop, onChange, onEdit, renderCategory 
   items: ShoppingListItem[]; shop: GuidedShop; onChange: (item: ShoppingListItem, check: SupplyCheck) => void; renderCategory: (item: ShoppingListItem) => ReactNode;
 }) {
   const [hideCovered, setHideCovered] = useState(false);
-  const results = resolveShop(items, shop);
+  const results = resolveShop(items.flatMap(item => supplyRequirement(item) ?? []), shop);
   const groups = groceryCategories.map(category => ({ category, rows: results.filter(row => row.required.category === category) })).filter(group => group.rows.length);
   const columns = Array.from({ length: 5 }, () => ({ weight: 0, groups: [] as typeof groups }));
   for (const group of groups) {
@@ -106,7 +105,7 @@ export function SupplyCheckList({ items, shop, onChange, onEdit, renderCategory 
     <label className="toggle-line"><input type="checkbox" checked={hideCovered} onChange={event => setHideCovered(event.target.checked)} />Hide already got</label></div><div className="supply-category-columns">{columns.map((column, index) => <div className="supply-category-column" key={index}>{column.groups.map(({ category, rows: allRows }) => {
       const rows = allRows.filter(row => !hideCovered || row.buy || row.reviewReason);
       return rows.length ? <section className="supply-category" key={category}><h3>{category}</h3>{rows.map(row => <SupplyRow key={row.required.id} row={row} onChange={onChange} onEdit={onEdit} category={renderCategory(row.required)} />)}</section> : null;
-    })}</div>)}</div>{!items.length ? <p className="muted">No ingredients or extras for these dates.</p> : hideCovered && !results.some(row => row.buy || row.reviewReason) && <p className="muted">All supplies already covered.</p>}</div>;
+    })}</div>)}</div>{!results.length ? <p className="muted">No recipe ingredients to check for these dates.</p> : hideCovered && !results.some(row => row.buy || row.reviewReason) && <p className="muted">All supplies already covered.</p>}</div>;
 }
 
 function SupplyRow({ row, onChange, onEdit, category }: { row: SupplyResult; onChange: (item: ShoppingListItem, check: SupplyCheck) => void; onEdit: (item: ShoppingListItem) => void; category: ReactNode }) {

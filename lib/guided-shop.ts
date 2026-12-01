@@ -1,5 +1,5 @@
 import {
-  addDays, createId, formatDateKey, generateShoppingList, normalizeUnit,
+  addDays, createId, displayQuantity, formatDateKey, generateShoppingList, normalizeUnit,
   type AppState, type DinnerAttendance, type GuidedShop,
   type HouseholdDiner, type PlannedMeal, type Recipe, type ShoppingListItem, type ShoppingIngredientSource, type ShoppingCorrection, type SupplyCheck, type Weekday
 } from "./domain";
@@ -260,12 +260,28 @@ export function changeShopDates(state: AppState, startDate: string, endDate: str
 }
 
 export type SupplyResult = { required: ShoppingListItem; buy: ShoppingListItem | null; check?: SupplyCheck; reviewReason?: string };
+// Recipe parts of a matched row are already in its base unit; manual parts may not be.
+export function supplyRequirement(item: ShoppingListItem): ShoppingListItem | null {
+  const parts = matchParts(item).filter(p => !p.manual);
+  if (!parts.length) return null;
+  if (parts.length === matchParts(item).length) return item;
+  const quantity = item.quantity === undefined ? undefined : parts.reduce((sum, p) => sum + (p.quantity ?? 0), 0);
+  return { ...item, matchedParts: parts, quantity, displayQuantity: displayQuantity(quantity, item.unit),
+    sourceMeals: [...new Set(parts.flatMap(p => p.sourceMeals))] };
+}
+
 export function resolveSupply(item: ShoppingListItem, shop: GuidedShop): SupplyResult {
-  const signature = requirementSignature(item), check = shop.supplyChecks[item.id];
+  const signature = requirementSignature(item), required = supplyRequirement(item);
+  const check = required ? shop.supplyChecks[item.id] : undefined;
   const result: SupplyResult = { required: item, check, buy: { ...item, checked: shop.basketChecks[item.id] === signature } };
-  if (check && check.requirement !== signature) return { ...result, reviewReason: "Required amount changed. Check supplies again." };
+  if (check && required && check.requirement !== requirementSignature(required)) return { ...result, reviewReason: "Required amount changed. Check supplies again." };
   if (!check || check.status === "need") return result;
-  if (check.status === "enough") return { ...result, buy: null };
+  if (check.status === "enough") {
+    if (!required || required === item) return { ...result, buy: null };
+    const quantity = item.quantity === undefined ? undefined : Math.max(0, item.quantity - (required.quantity ?? 0));
+    return { ...result, buy: { ...result.buy!, quantity, displayQuantity: displayQuantity(quantity, item.unit),
+      matchedParts: matchParts(item).filter(p => p.manual), sourceMeals: [], sourceRecipeIds: [], ingredientSources: [] } };
+  }
   return { ...result, reviewReason: "Previously marked as Have some. Choose Already got or Need to buy." };
 }
 export function resolveShop(items: ShoppingListItem[], shop: GuidedShop) { return items.map(item => resolveSupply(item, shop)); }

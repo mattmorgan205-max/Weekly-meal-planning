@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { commonExtraUsageForProfile, draftToRecipe, recipeToDraft, occasionalItemsForProfile, recordCompletedShoppingList, recordManualExtraUsage, seedState, type AppState, type DinnerAttendance, type PlannedMeal, type Recipe, type ShoppingListItem } from "../lib/domain";
-import { addedShopExtras, dinerIsSelected, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, resolveSupply, scaleMealPortions, setAttendance, shopDates, shopIsFinalized, shopSignature } from "../lib/guided-shop";
-import { buildAutoDinnerPlan } from "../lib/dinner-planner";
-import { addLeftoverMeal, applyGuidedDinnerPreview, buildGuidedCalendarPlan, calendarDays, calendarRange, mealCalendarDays, mealFromDinnerEntry, mealSource, placeGuidedMeal, removeDinnerPreviewEntry } from "../lib/guided-planning";
+import { addedShopExtras, supplyRequirement, dinerIsSelected, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, resolveSupply, scaleMealPortions, setAttendance, shopDates, shopIsFinalized, shopSignature } from "../lib/guided-shop";
+import { buildAutoDinnerPlan, dinnerUseUpChoices } from "../lib/dinner-planner";
+import { addLeftoverMeal, applyGuidedDinnerPreview, buildGuidedCalendarPlan, clearGuidedCalendar, guidedPlanRequest, calendarDays, calendarRange, mealCalendarDays, mealFromDinnerEntry, mealSource, placeGuidedMeal, removeDinnerPreviewEntry } from "../lib/guided-planning";
 import { assignSnackGroup, defaultSnackGroups, setSnackSelection, snackColumn, snackRecipeGroups } from "../lib/snacks";
 import { copyAttendanceToDates } from "../lib/guided-shop";
 import { changeShoppingMatch, correctShoppingIngredients, shopRangeKey } from "../lib/guided-shop";
@@ -740,4 +740,63 @@ test("building directly into two calendar weeks and refilling one date respect t
   assert.equal(buildGuidedCalendarPlan(s, { ...request, targetDate: last })!.entries.length, 0);
   s.guidedShop!.excludedRecipeIds = s.recipes.map(r => r.id);
   assert.equal(applyGuidedDinnerPreview(s, buildGuidedCalendarPlan(s, { ...request, targetDate: start })!), s);
+});
+
+test("a chosen pair gets the first compatible dinners, including optional ingredients, without moving fixed meals", () => {
+  const s = state(), restricted = recipe("spicy", true), safe = recipe("mild");
+  restricted.ingredients[0].name = "cauliflower";
+  safe.ingredients[0].role = "optional";
+  const neutral = (id: string) => ({ ...recipe(id), ingredients: [] });
+  s.recipes = [restricted, safe, neutral("other"), neutral("keep"), neutral("another")];
+  s.guidedShop!.excludedRecipeIds = ["another"];
+  s.useUpIngredients = ["carrots, cauliflower"];
+  s.plannedMeals = [{ ...meal("fixed"), date: start, recipeId: "keep" }];
+  s.dinnerAttendance = Object.fromEntries(shopDates(start, end).map(day => [day, attendance(day !== "2026-11-26")]));
+  const options = { startDate: start, endDate: end, mode: "fill" as const };
+  const request = guidedPlanRequest(s, options)!;
+  const choice = dinnerUseUpChoices(request).find(c => c.recipeIds.length === 2)!;
+  assert.deepEqual(choice.recipeIds, ["mild", "spicy"]);
+  for (const variationSeed of [0, 1, 3]) {
+    const plan = buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: choice.keys, variationSeed })!;
+    const first = plan.entries.find(e => e.recipeId === "mild")!;
+    assert.equal(first.date, "2026-11-24"); assert.deepEqual(first.selectedIngredientIds, ["mild-carrot"]);
+    assert.equal(plan.entries.find(e => e.recipeId === "spicy")?.date, "2026-11-26");
+    assert.ok(!plan.entries.some(e => ["another", "keep"].includes(e.recipeId)));
+  }
+  const single = dinnerUseUpChoices(request).find(c => c.recipeIds.length === 1)!;
+  assert.equal(buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: single.keys })!.entries.filter(e => e.coveredUseUpIngredients.length).length, 1);
+  assert.ok(buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: [] })!.entries.every(e => !e.coveredUseUpIngredients.length));
+  s.dinnerAttendance["2026-11-26"] = attendance(true);
+  assert.ok(dinnerUseUpChoices(guidedPlanRequest(s, options)!).every(c => !c.recipeIds.includes("spicy")));
+  assert.equal(buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: choice.keys })!.entries.length, 0);
+});
+
+test("calendar clear removes only this shop's lunches and dinners, leaving other plans and shop choices untouched", () => {
+  const s = state();
+  s.plannedMeals = [meal("dinner"), { ...meal("leftover"), slot: "lunch", date: end, notes: "Leftovers" },
+    { ...meal("before"), date: "2026-11-22" }, { ...meal("after"), date: "2026-11-30" }, { ...meal("breakfast"), slot: "breakfast" }];
+  s.guidedShop!.unplannedMeals = [meal("parked")];
+  const next = clearGuidedCalendar(s);
+  assert.deepEqual(next.plannedMeals.map(m => m.id), ["before", "after", "breakfast"]);
+  assert.equal(next.guidedShop, s.guidedShop); assert.equal(next.manualShoppingItems, s.manualShoppingItems);
+  assert.equal(next.dayNotes, s.dayNotes); assert.equal(next.dinnerAttendance, s.dinnerAttendance);
+});
+
+test("manual extras bypass supplies even with an old check; a mixed match only checks the recipe quantity", () => {
+  const s = state(), shop = s.guidedShop!, range = shopRangeKey(shop);
+  s.plannedMeals = [meal()];
+  s.manualShoppingItems = [{ ...item("carrott", 0.25, "kg"), id: "extra", manual: true, shoppingRangeKey: range }];
+  const rows = requiredShopItems(s, shop), manual = rows.find(r => r.manual)!, generated = rows.find(r => r.name === "carrot")!;
+  shop.supplyChecks[manual.id] = { requirement: "old", status: "some" };
+  assert.equal(supplyRequirement(manual), null);
+  assert.ok(resolveSupply(manual, shop).buy); assert.equal(resolveSupply(manual, shop).reviewReason, undefined);
+  const next = changeShoppingMatch(s, range, manual, generated), merged = requiredShopItems(next, shop).find(r => r.matchedParts)!;
+  const supply = supplyRequirement(merged)!;
+  assert.equal(supply.quantity, generated.quantity); assert.equal(supply.matchedParts?.length, 1);
+  shop.supplyChecks[merged.id] = { status: "enough", requirement: requirementSignature(supply) };
+  const remainder = resolveSupply(merged, shop).buy!;
+  assert.equal(remainder.quantity, 250); assert.equal(remainder.unit, "g"); assert.deepEqual(remainder.matchedParts?.map(p => p.id), ["extra"]);
+  assert.equal(resolveSupply(supply, shop).buy, null);
+  shop.supplyChecks[merged.id].status = "need";
+  assert.equal(resolveSupply(merged, shop).buy?.quantity, merged.quantity);
 });
