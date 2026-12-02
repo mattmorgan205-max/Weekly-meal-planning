@@ -1126,6 +1126,8 @@ export default function Home() {
   const [plannerDayCount, setPlannerDayCount] = useState<7 | 14>(14);
   const activeShop = state.guidedShop ?? createShop(formatDateKey(startOfWeek(new Date())), formatDateKey(addDays(startOfWeek(new Date()), 6)), "initial");
   const shoppingStartDate = activeShop.startDate, shoppingEndDate = activeShop.endDate;
+  const [settingsGroup, setSettingsGroup] = useState<SettingsGroup>("Household");
+  const [accountChecked, setAccountChecked] = useState(false);
   const [returnToGuided, setReturnToGuided] = useState(false);
   const [returnFromSnackRecipe, setReturnFromSnackRecipe] = useState(false);
   const [assigningRecipeGroups, setAssigningRecipeGroups] = useState(false);
@@ -2762,6 +2764,8 @@ export default function Home() {
 
   async function connectCloudUser(user: User | null) {
     sessionUserRef.current = user;
+    setAccountChecked(true);
+    setCloudUser(user?.email ?? null);
     if (user && cloudAccountIdRef.current === user.id && householdSyncRef.current) { void householdSyncRef.current.sync(); return; }
     if (cloudAccountIdRef.current !== (user?.id ?? null)) {
       cloudHouseholdIdRef.current = null;
@@ -2775,7 +2779,6 @@ export default function Home() {
     householdSyncRef.current?.close(); householdSyncRef.current = null;
     cloudLoadedRef.current = false; setSyncConflicts([]);
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    setCloudUser(user?.email ?? null);
 
     if (!user) {
       cloudAccountIdRef.current = null;
@@ -3081,7 +3084,7 @@ export default function Home() {
     onToggleIncludeStaples={includeStaples => updateSettings({ includeStaples })}
     onAddBulkManualItems={addBulkManualShoppingItems} onAddCommonManualItem={addCommonManualShoppingItem}
     onClearManualItems={clearManualShoppingItemsForRange} onUpdateCommonExtras={updateCommonExtraItems}
-    onManageOccasionalItems={() => { setReturnToGuided(activeView === "guided"); setActiveView("settings"); }}
+    onManageOccasionalItems={() => { setSettingsGroup("Shopping"); setReturnToGuided(activeView === "guided"); setActiveView("settings"); }}
     onToggleItem={toggleShoppingItem} onUnselectAll={unselectAllShoppingItems} onEditItem={editShopItem}
     onUpdateCategory={updateShoppingItemCategory} onDeleteItem={deleteShoppingItem} onOpenRecipe={openRecipe}
     onUpdateAsdaProductLink={updateAsdaProductLink} onUpdateAsdaShoppingStatus={updateAsdaShoppingStatus} onResetAsdaRun={resetCurrentAsdaRun}
@@ -3319,9 +3322,9 @@ export default function Home() {
         {activeView === "settings" && (
           <>
           {returnToGuided && <button className="icon-text-button" onClick={() => { setActiveView("guided"); setReturnToGuided(false); }}><ChevronLeft size={16} />Return to guided shop</button>}
-          {supabaseConfigured && !cloudUser && <AccountAccess />}
-          <HouseholdDinersEditor expanded readOnly={cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer")} diners={state.settings.diners ?? []} onChange={diners => updateState(current => changeDiners(current, diners))} />
           <SettingsView key={`${cloudUser}:${activeHouseholdId}`}
+            accountChecked={accountChecked} group={settingsGroup} onGroup={setSettingsGroup}
+            dinerEditor={<HouseholdDinersEditor expanded readOnly={cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer")} diners={state.settings.diners ?? []} onChange={diners => updateState(current => changeDiners(current, diners))} />}
             settings={state.settings}
             commonExtraProfileKey={commonExtraProfileKey}
             onSaveOccasionalItems={saveOccasionalItems}
@@ -6681,7 +6684,11 @@ function OccasionalItemsSettings({ settings, profileKey, onSave }: {
   );
 }
 
+const settingsGroups = ["Household", "Weekly defaults", "Shopping"] as const;
+type SettingsGroup = typeof settingsGroups[number];
+
 function SettingsView({
+  accountChecked, group, onGroup, dinerEditor,
   settings,
   commonExtraProfileKey,
   onSaveOccasionalItems,
@@ -6702,6 +6709,10 @@ function SettingsView({
   onSignOut,
   onResetDemo
 }: {
+  accountChecked: boolean;
+  group: SettingsGroup;
+  onGroup: (group: SettingsGroup) => void;
+  dinerEditor: React.ReactNode;
   settings: AppState["settings"];
   commonExtraProfileKey: string;
   onSaveOccasionalItems: (items: OccasionalItem[]) => void;
@@ -6729,86 +6740,13 @@ function SettingsView({
   const activeHousehold = households.find((household) => household.id === activeHouseholdId);
 
   return (
-    <div className="settings-layout">
-      <section className="settings-section">
-        <h2>Household</h2>
-        <label>Recipe measurement convention<select aria-label="Recipe measurement convention" value={settings.measurementSystem ?? ""} onChange={event => updateSettings({ measurementSystem: event.target.value as AppState["settings"]["measurementSystem"] || undefined })}><option value="">Choose a convention</option><option value="metric">Metric (250 ml cup, 15 ml tablespoon)</option><option value="uk">UK imperial (568 ml pint, 250 ml cup)</option><option value="us">US customary (237 ml cup, 473 ml pint)</option></select></label>
-        <div className="form-grid">
-          <label>
-            Household name
-            <input value={settings.householdName} onChange={(event) => updateSettings({ householdName: event.target.value })} />
-          </label>
-          <label>
-            Default people
-            <input
-              type="number"
-              min={1}
-              value={settings.defaultPeople}
-              onChange={(event) => updateSettings({ defaultPeople: Number(event.target.value) || 1 })}
-            />
-          </label>
-        </div>
-      </section>
-
-      <WeeklyDinerSettings settings={settings} onChange={updateSettings} />
-
-      <section className="settings-section">
-        <h2>Meal slots</h2>
-        <div className="toggle-grid">
-          {mealSlots.map((slot) => {
-            const hidden = settings.hiddenSlots.includes(slot);
-            return (
-              <button
-                className={classNames("toggle-tile", !hidden && "active")}
-                key={slot}
-                onClick={() =>
-                  updateSettings({
-                    hiddenSlots: hidden ? settings.hiddenSlots.filter((item) => item !== slot) : [...settings.hiddenSlots, slot]
-                  })
-                }
-              >
-                {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
-                {labelMealSlot(slot)}
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section className="settings-section">
-        <h2>Staples</h2>
-        <label>Default shopping exclusions (one ingredient per line)<textarea aria-label="Default shopping exclusions" rows={3} value={(settings.excludedShoppingIngredients ?? []).join("\n")} onChange={event => updateSettings({ excludedShoppingIngredients: event.target.value.split("\n") })} /></label>
-        <label>
-          Usually at home
-          <textarea
-            value={settings.stapleIngredients.join(", ")}
-            onChange={(event) =>
-              updateSettings({
-                stapleIngredients: event.target.value
-                  .split(",")
-                  .map((item) => item.trim())
-                  .filter(Boolean)
-              })
-            }
-            rows={4}
-          />
-        </label>
-      </section>
-
-      <OccasionalItemsSettings key={`${activeHouseholdId ?? "local"}:${commonExtraProfileKey}`}
-        settings={settings} profileKey={commonExtraProfileKey} onSave={onSaveOccasionalItems} />
-
-      <section className="settings-section">
-        <h2>Cloud sync</h2>
-        <span className={classNames("sync-badge", `sync-${syncStatus}`)}>{syncStatusCopy(syncStatus)}</span>
-        <p className="muted">
-          {supabaseConfigured
-            ? cloudUser
-              ? `Signed in as ${cloudUser}. Changes save automatically after a short pause.`
-              : "Supabase is configured. Sign in to sync this household across devices."
-            : "Supabase credentials are not configured yet. Local saving still works on this device."}
-        </p>
-        {cloudUser && <div className="button-row">
+    <div className="settings-workspace">
+      {cloudUser ? <section className="settings-section settings-account" aria-labelledby="sync-heading">
+        <div className="settings-account-row"><div>
+          <h2 id="sync-heading">Cloud sync</h2>
+          <p className="account-identity">Signed in as <strong>{cloudUser}</strong></p>
+        </div><span role="status" className={classNames("sync-badge", `sync-${syncStatus}`)}>{syncStatusCopy(syncStatus)}</span>
+        <div className="button-row">
           <button className="icon-text-button" onClick={onSaveCloud} disabled={cloudBusy}>
             <Download size={18} />
             Sync now
@@ -6821,93 +6759,144 @@ function SettingsView({
             <CircleOff size={18} />
             Sign out
           </button>
-        </div>}
+        </div></div>
+        {activeHousehold && <p className="muted">Household: {activeHousehold.name} · {activeHousehold.role}</p>}
         {cloudMessage && <span className="status-line">{cloudMessage}</span>}
-      </section>
-
+      </section> : supabaseConfigured && accountChecked ? <AccountAccess /> :
+        <p role="status" className="muted">{supabaseConfigured ? "Checking your account…" : "Local only · Changes are saved on this device."}</p>}
       {cloudUser && multiHouseholdReady ? (
-        <section className="settings-section household-accounts-section">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">Cloud households</p>
-              <h2>Household accounts</h2>
-            </div>
-            {activeHousehold ? <span className="household-role-badge">{activeHousehold.role}</span> : null}
-          </div>
+        <details className="settings-manage">
+          <summary>Manage households{activeHousehold ? ` · ${activeHousehold.name}` : ""}</summary>
+          <div className="settings-account-forms">
+            <label>
+              Active household
+              <select
+                value={activeHouseholdId ?? ""}
+                onChange={(event) => void onSwitchHousehold(event.target.value)}
+                disabled={cloudBusy}
+              >
+                {households.map((household) => (
+                  <option key={household.id} value={household.id}>{household.name}</option>
+                ))}
+              </select>
+            </label>
 
-          <label>
-            Active household
-            <select
-              value={activeHouseholdId ?? ""}
-              onChange={(event) => void onSwitchHousehold(event.target.value)}
-              disabled={cloudBusy}
-            >
-              {households.map((household) => (
-                <option key={household.id} value={household.id}>{household.name}</option>
-              ))}
-            </select>
-          </label>
-
-          <form
-            className="household-action-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!newHouseholdName.trim()) return;
-              void onCreateHousehold(newHouseholdName);
-              setNewHouseholdName("");
-            }}
-          >
-            <input
-              value={newHouseholdName}
-              onChange={(event) => setNewHouseholdName(event.target.value)}
-              placeholder="New household name"
-            />
-            <button className="icon-text-button" type="submit" disabled={cloudBusy || !newHouseholdName.trim()}>
-              <Plus size={18} />
-              Create
-            </button>
-          </form>
-
-          {activeHousehold?.role === "owner" ? (
-            <form
-              className="household-invite-form"
+            <form aria-label="Create household"
+              className="household-action-form"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!inviteEmail.trim()) return;
-                setInviteStatus("");
-                void onInviteHouseholdMember(inviteEmail, inviteRole).then(result => {
-                  setInviteStatus(result.message);
-                  if (result.ok) setInviteEmail("");
-                });
+                if (!newHouseholdName.trim()) return;
+                void onCreateHousehold(newHouseholdName);
+                setNewHouseholdName("");
               }}
             >
-              <input
-                type="email"
-                value={inviteEmail}
-                onChange={(event) => setInviteEmail(event.target.value)}
-                placeholder="person@example.com"
-              />
-              <select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Exclude<CloudHouseholdRole, "owner">)}>
-                <option value="editor">Can edit</option>
-                <option value="viewer">View only</option>
-              </select>
-              <button className="icon-text-button" type="submit" disabled={cloudBusy || !inviteEmail.trim()}>
-                <Users size={18} />
-                Invite
+              <label>New household name<input
+                value={newHouseholdName}
+                onChange={(event) => setNewHouseholdName(event.target.value)}
+                autoComplete="off"
+              /></label>
+              <button className="icon-text-button" type="submit" disabled={cloudBusy || !newHouseholdName.trim()}>
+                <Plus size={18} />
+                Create
               </button>
-              <span role="status">{inviteStatus}</span>
             </form>
-          ) : null}
-        </section>
+
+            {activeHousehold?.role === "owner" ? (
+              <form aria-label="Invite household member"
+                className="household-invite-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (!inviteEmail.trim()) return;
+                  setInviteStatus("");
+                  void onInviteHouseholdMember(inviteEmail, inviteRole).then(result => {
+                    setInviteStatus(result.message);
+                    if (result.ok) setInviteEmail("");
+                  });
+                }}
+              >
+                <label>Invite by email<input
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(event) => setInviteEmail(event.target.value)}
+                  autoComplete="email"
+                /></label>
+                <label>Access<select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Exclude<CloudHouseholdRole, "owner">)}>
+                  <option value="editor">Can edit</option>
+                  <option value="viewer">View only</option>
+                </select></label>
+                <button className="icon-text-button" type="submit" disabled={cloudBusy || !inviteEmail.trim()}>
+                  <Users size={18} />
+                  Invite
+                </button>
+                <span role="status">{inviteStatus}</span>
+              </form>
+            ) : null}
+          </div>
+        </details>
       ) : null}
 
-      <section className="settings-section">
-        <h2>Demo data</h2>
-        <button className="ghost-danger" onClick={onResetDemo}>
-          <Trash2 size={18} />
-          Reset sample data
-        </button>
-      </section>
+      <div className="settings-group-switch" role="group" aria-label="Settings sections">
+        {settingsGroups.map(name => <button type="button" key={name} aria-pressed={group === name} onClick={() => onGroup(name)}>{name}</button>)}
+      </div>
+      <div hidden={group !== "Household"}>
+        <div className="settings-preferences">
+          <section className="settings-section">
+            <h2>Household defaults</h2>
+            <label>Recipe measurement convention<select aria-label="Recipe measurement convention" value={settings.measurementSystem ?? ""} onChange={event => updateSettings({ measurementSystem: event.target.value as AppState["settings"]["measurementSystem"] || undefined })}><option value="">Choose a convention</option><option value="metric">Metric (250 ml cup, 15 ml tablespoon)</option><option value="uk">UK imperial (568 ml pint, 250 ml cup)</option><option value="us">US customary (237 ml cup, 473 ml pint)</option></select></label>
+            <div className="form-grid">
+              <label>
+                Household name
+                <input value={settings.householdName} onChange={(event) => updateSettings({ householdName: event.target.value })} />
+              </label>
+              <label>
+                Default people
+                <input
+                  type="number"
+                  min={1}
+                  value={settings.defaultPeople}
+                  onChange={(event) => updateSettings({ defaultPeople: Number(event.target.value) || 1 })}
+                />
+              </label>
+            </div>
+          </section>
+          <section className="settings-section">
+            <h2>Meal slots</h2>
+            <div className="toggle-grid">
+              {mealSlots.map((slot) => {
+                const hidden = settings.hiddenSlots.includes(slot);
+                return (
+                  <button
+                    className={classNames("toggle-tile", !hidden && "active")}
+                    key={slot}
+                    aria-pressed={!hidden}
+                    onClick={() =>
+                      updateSettings({
+                        hiddenSlots: hidden ? settings.hiddenSlots.filter((item) => item !== slot) : [...settings.hiddenSlots, slot]
+                      })
+                    }
+                  >
+                    {hidden ? <EyeOff size={18} /> : <Eye size={18} />}
+                    {labelMealSlot(slot)}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+        {dinerEditor}
+        <details className="settings-manage"><summary>Demo data</summary>
+          <button className="ghost-danger" onClick={onResetDemo}><Trash2 size={16} />Reset sample data</button>
+        </details>
+      </div>
+      <div hidden={group !== "Weekly defaults"}><WeeklyDinerSettings settings={settings} onChange={updateSettings} /></div>
+      <div hidden={group !== "Shopping"}>
+        <section className="settings-section">
+          <h2>Shopping exclusions</h2>
+          <label>Default shopping exclusions (one ingredient per line)<textarea aria-label="Default shopping exclusions" rows={3} value={(settings.excludedShoppingIngredients ?? []).join("\n")} onChange={event => updateSettings({ excludedShoppingIngredients: event.target.value.split("\n") })} /></label>
+        </section>
+        <OccasionalItemsSettings key={`${activeHouseholdId ?? "local"}:${commonExtraProfileKey}`}
+          settings={settings} profileKey={commonExtraProfileKey} onSave={onSaveOccasionalItems} />
+      </div>
     </div>
   );
 }

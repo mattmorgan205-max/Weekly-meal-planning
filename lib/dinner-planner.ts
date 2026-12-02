@@ -634,18 +634,31 @@ function dinnerPool(request: AutoDinnerPlanRequest, dates: string[]) {
 }
 
 // A pair must cover more foods than either dinner alone and fit on two eligible dates.
-export function bestDinnerUseUpChoice(request: AutoDinnerPlanRequest) {
+export function dinnerUseUpPage(request: AutoDinnerPlanRequest, page = 0) {
+  type Choice = { keys: string[]; recipeIds: string[]; covered: string[]; missing: string[] };
+  const first: Choice[] = [], choices: Choice[] = [];
   const dates = dateKeysBetween(request.startDate, request.endDate);
-  if (!dates.length || !request.useUpIngredients.some(value => value.trim())) return null;
+  if (!dates.length || !request.useUpIngredients.some(value => value.trim())) return { choices, page: 0, hasMore: false };
   const { openDates, targets, dateCompatibleCandidates } = dinnerPool(request, dates);
+  const seen = new Set<string>();
   for (const option of rankedUseUpOptions(dateCompatibleCandidates, targets, 0)) {
+    if (option.candidates.length > openDates.length) continue;
+    const signature = JSON.stringify(option.candidates.map(c => c.recipe.id).sort());
+    if (seen.has(signature)) continue;
     const placed = assignUseUpCandidatesToDates(option.candidates, openDates, request.dayNotes, request.dinnerAttendance);
     if (placed.length !== option.candidates.length) continue;
-    return { keys: placed.map(row => row.candidate.key), recipeIds: placed.map(row => row.candidate.recipe.id),
+    const index = seen.size;
+    seen.add(signature);
+    if (index >= page * 2 + 2) return { choices, page, hasMore: true };
+    if (index >= 2 && index < page * 2) continue;
+    const choice = { keys: placed.map(row => row.candidate.key), recipeIds: placed.map(row => row.candidate.recipe.id),
       covered: targets.filter(t => option.coverage.includes(t.canonicalName)).map(t => t.displayName),
       missing: targets.filter(t => !option.coverage.includes(t.canonicalName)).map(t => t.displayName) };
+    if (index < 2) first.push(choice);
+    if (index >= page * 2) choices.push(choice);
   }
-  return null;
+  // A household update can shorten the results while the user is browsing a later page.
+  return choices.length ? { choices, page, hasMore: false } : { choices: first, page: 0, hasMore: seen.size > 2 };
 }
 
 export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerPlanResult {

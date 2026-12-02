@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commonExtraUsageForProfile, draftToRecipe, recipeToDraft, occasionalItemsForProfile, recordCompletedShoppingList, recordManualExtraUsage, seedState, type AppState, type DinnerAttendance, type PlannedMeal, type Recipe, type ShoppingListItem } from "../lib/domain";
 import { addedShopExtras, supplyRequirement, dinerIsSelected, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, resolveSupply, scaleMealPortions, setAttendance, shopDates, shopIsFinalized, shopSignature } from "../lib/guided-shop";
-import { buildAutoDinnerPlan, bestDinnerUseUpChoice } from "../lib/dinner-planner";
+import { buildAutoDinnerPlan, dinnerUseUpPage, type AutoDinnerPlanRequest } from "../lib/dinner-planner";
 import { addLeftoverMeal, applyGuidedDinnerPreview, buildGuidedCalendarPlan, clearGuidedCalendar, guidedPlanRequest, calendarDays, calendarRange, mealCalendarDays, mealFromDinnerEntry, mealSource, placeGuidedMeal, removeDinnerPreviewEntry } from "../lib/guided-planning";
 import { assignSnackGroup, defaultSnackGroups, setSnackSelection, snackColumn, snackRecipeGroups } from "../lib/snacks";
 import { copyAttendanceToDates } from "../lib/guided-shop";
@@ -10,6 +10,8 @@ import { changeShoppingMatch, correctShoppingIngredients, shopRangeKey } from ".
 import { convertShoppingAmount } from "../lib/domain";
 import { allDinersSelected, dayNoteForDate, planningDefaultsForDates, recipeAllowedForState, refreshDinerPortions, toggleAllDiners, weekdayForDate } from "../lib/guided-shop";
 import { dinerColor, dinerPalette, dinerTextColor, nextDinerColor, normalizeDinerColors } from "../lib/diner-colors";
+
+const bestDinnerUseUpChoice = (request: AutoDinnerPlanRequest) => dinnerUseUpPage(request).choices[0] ?? null;
 
 const start = "2026-11-23", end = "2026-11-29";
 
@@ -787,6 +789,30 @@ test("best use-up dinner or pair maximises distinct foods, then minimises dinner
   assert.deepEqual(best().recipeIds, ["soup"]); assert.deepEqual(best().missing, ["cauliflower", "sausages"]);
   s.recipes = [dinner("specialist", "chorizo sausages", "vegan sausages")];
   assert.equal(best(), null);
+});
+
+test("use-up pages offer distinct, eligible combinations without losing the chosen pair on build", () => {
+  const s = state();
+  s.useUpIngredients = ["carrots, cauliflower"];
+  s.recipes = ["a", "b", "c", "d"].map(id => recipe(id));
+  s.recipes[3].ingredients[0].name = "cauliflower florets";
+  const request = guidedPlanRequest(s, { startDate: start, endDate: end, mode: "fill" })!;
+  const signatures = new Set<string>();
+  for (let page = 0; page < 4; page++) {
+    const matches = dinnerUseUpPage(request, page);
+    assert.equal(matches.choices.length, page === 3 ? 1 : 2);
+    assert.equal(matches.hasMore, page < 3);
+    assert.equal(matches.page, page);
+    for (const choice of matches.choices) {
+      const ids = [...choice.recipeIds].sort().join(",");
+      assert.ok(!signatures.has(ids)); signatures.add(ids);
+      if (!page) assert.equal(choice.covered.length, 2);
+      const plan = buildAutoDinnerPlan({ ...request, selectedUseUpKeys: choice.keys });
+      assert.deepEqual(plan.entries.slice(0, choice.keys.length).map(e => e.recipeId), choice.recipeIds);
+    }
+  }
+  assert.deepEqual(dinnerUseUpPage(request, 10), dinnerUseUpPage(request));
+  assert.deepEqual(dinnerUseUpPage({ ...request, recipes: [] }), { choices: [], page: 0, hasMore: false });
 });
 
 test("calendar clear removes only this shop's lunches and dinners, leaving other plans and shop choices untouched", () => {

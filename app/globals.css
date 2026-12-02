@@ -3929,3 +3929,48 @@ h3 {
   .asda-shop-panel, .extra-items-layout, .manual-items-heading, .shopping-item.checked, .shopping-groups > .section-heading { display: none !important; }
   .print-shop-heading { display: block; }
 }
+
+.settings-workspace { display: grid; gap: 10px; min-width: 0; }
+.settings-workspace > div, .settings-preferences > *, .settings-account-forms label { min-width: 0; }
+.settings-workspace .settings-section { gap: 8px; align-content: start; padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; background: transparent; }
+.settings-workspace h2 { margin: 0; font-size: 1.05rem; }
+.settings-workspace p { margin: 0; }
+.settings-workspace .account-access .segmented-control { display: inline-flex; width: auto; }
+.settings-workspace .account-access .cloud-form { grid-template-columns: minmax(0, 1fr) auto; }
+.settings-workspace .account-access .cloud-form button { padding-inline: 10px; font-size: .87rem; }
+.settings-workspace .settings-preferences .form-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: end; }
+.settings-workspace .account-access { max-width: none; margin: 0; }
+.settings-workspace .account-access [role="status"]:empty, .settings-workspace .household-invite-form [role="status"]:empty { display: none; }
+.settings-account-row, .use-up-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.settings-account-row .button-row { margin-left: auto; }
+.account-identity { font-size: .9rem; overflow-wrap: anywhere; }
+.settings-group-switch { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.settings-group-switch button { border: 0; border-radius: 0; border-bottom: 3px solid transparent; background: transparent; padding: 6px 12px; min-height: 38px; color: var(--muted); }
+.settings-group-switch button[aria-pressed="true"] { color: var(--green-dark); border-bottom-color: var(--green); }
+.settings-preferences { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+.settings-workspace .shop-diner-edit { padding: 4px 0; }
+.settings-workspace .form-grid, .settings-workspace .toggle-grid { gap: 6px 10px; }
+.settings-manage { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.settings-manage summary { cursor: pointer; font-weight: 650; padding: 5px 0; }
+.settings-account-forms { display: grid; gap: 10px 16px; align-items: end; padding: 6px 0 10px; }
+.settings-account-forms form { align-items: end; }
+.settings-account-forms [role="status"] { grid-column: 1 / -1; }
+.settings-workspace .occasional-settings-list { gap: 6px 22px; }
+.use-up-heading { justify-content: space-between; margin-bottom: 4px; font-size: .8rem; }
+.use-up-heading .text-button { min-height: 28px; padding: 3px 7px; font-size: .77rem; }
+.use-up-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 6px; }
+@media (min-width: 900px) {
+  .settings-workspace .account-access { grid-template-columns: minmax(0, 1fr) minmax(260px, 1fr); align-items: center; }
+  .settings-workspace .account-access .segmented-control { grid-row: 2; }
+  .settings-workspace .account-access p { grid-column: 1; font-size: .85rem; }
+  .settings-workspace .account-access .cloud-form { grid-column: 2; grid-row: 1 / 4; }
+  .settings-workspace .account-access [role="status"] { grid-column: 1 / -1; }
+  .settings-account-forms, .settings-workspace .occasional-settings-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-account-forms .household-invite-form { grid-column: 1 / -1; max-width: 780px; }
+}
+@media (max-width: 760px) {
+  .settings-workspace .account-access .cloud-form { grid-template-columns: 1fr; }
+  .settings-preferences { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .settings-account-row .button-row { width: 100%; margin-left: 0; }
+  .settings-group-switch button, .use-up-heading .text-button { min-height: 40px; }
+}
