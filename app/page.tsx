@@ -1,5 +1,8 @@
 "use client";
 
+import { RecipeInboxPanel } from "@/components/recipe-inbox";
+import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, readDeviceInbox, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
+
 import {
   CalendarDays,
   Camera,
@@ -1110,12 +1113,29 @@ export default function Home() {
   const [state, setState] = useState<AppState>(() => seedState());
   const [hasHydratedLocalState, setHasHydratedLocalState] = useState(false);
   const [activeView, setActiveView] = useState<View>("planner");
+  const [incomingLinks, setIncomingLinks] = useState<ReturnType<typeof captureFromLocation>>(null);
+  const [deviceInbox, setDeviceInbox] = useState<RecipeInbox>({});
+  const [inboxMessage, setInboxMessage] = useState("");
+  const [inboxBatch, setInboxBatch] = useState<{ scope: string; urls: string[]; index: number } | null>(null);
   const [editingShopItem, setEditingShopItem] = useState<{ item: ShoppingListItem; range: string; merge?: boolean } | null>(null);
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem("weekwise.activeView");
       if (saved === "guided" || saved === "planner" || saved === "shopping" || saved === "recipes" || saved === "add" || saved === "settings") setActiveView(saved);
     } catch { /* Storage may be unavailable in private browsing. */ }
+  }, []);
+  useEffect(() => {
+    const capture = () => {
+      const incoming = captureFromLocation(window.location.href);
+      setIncomingLinks(incoming);
+      if (incoming) { setActiveView("add"); setInboxMessage(""); }
+    };
+    capture();
+    refreshDeviceInbox();
+    const storageChanged = (event: StorageEvent) => { if (deviceInboxChanged(event.key)) refreshDeviceInbox(); };
+    window.addEventListener("storage", storageChanged);
+    window.addEventListener("hashchange", capture);
+    return () => { window.removeEventListener("storage", storageChanged); window.removeEventListener("hashchange", capture); };
   }, []);
   useEffect(() => {
     if (hasHydratedLocalState) {
@@ -1168,7 +1188,7 @@ export default function Home() {
   const [draftArchive, setDraftArchive] = useState<SavedRecipeDraft[]>([]);
   const [draftStorageStatus, setDraftStorageStatus] = useState("");
   const [draftStorageReady, setDraftStorageReady] = useState(false);
-  const pendingSavedDraftRef = useRef<{ id: string; recipeId: string; scope: string } | null>(null);
+  const pendingSavedDraftRef = useRef<{ id: string; recipeId: string; scope: string; deviceInboxUrl?: string } | null>(null);
   useEffect(() => {
     setDraftStorageReady(false);
     setDraft(emptyDraft()); setTagInput(""); setEditingRecipeId(null); setPhotoPreview(""); setPhotoRawText(""); setPhotoFile(null); setCompressedPhotoFile(null); setImportText(""); setImportUrl(""); setDraftOwner(draftScope);
@@ -1305,6 +1325,73 @@ export default function Home() {
   const generatedCount = shoppingList.filter((item) => !item.manual).length;
   const checkedCount = shoppingList.filter((item) => item.checked).length;
   const supabaseConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const inboxReadOnly = cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer");
+  const inboxReady = hasHydratedLocalState && (!supabaseConfigured || accountChecked) && draftOwner === draftScope && (!cloudUser || cloudLoaded) && !inboxReadOnly;
+  const inbox = cloudUser ? (cloudLoaded && draftOwner === draftScope ? state.recipeInbox ?? {} : {}) : deviceInbox;
+  const savedLinks = useMemo(() => new Set(state.recipes.map(recipe => recipeLink(recipe.sourceUrl)).filter((url): url is string => Boolean(url))), [state.recipes]);
+  const batch = activeView === "add" && inboxReady && inboxBatch?.scope === draftScope ? inboxBatch : null;
+  const batchUrl = batch?.urls[batch.index];
+  useEffect(() => {
+    if (cloudUser && cloudLoaded && captureFromLocation(location.href)) setActiveView("add");
+  }, [cloudUser, cloudLoaded]);
+  useEffect(() => { setInboxBatch(null); setInboxMessage(""); }, [draftScope, activeView]);
+  useEffect(() => {
+    if (!batchUrl) return;
+    const controller = new AbortController();
+    const url = batchUrl;
+    const syncSession = householdSyncRef.current;
+    const archived = draftArchive.find(record => record.draft.inboxUrl === url && !record.editingRecipeId &&
+      (record.draft.title.trim() || record.draft.ingredients.some(row => row.name.trim())));
+    async function openLink() {
+      let next: ImportDraft;
+      try { next = archived?.draft ?? await readRecipePage(url, controller.signal); }
+      catch (error) {
+        if (controller.signal.aborted) return;
+        next = { ...emptyDraft(), importedFrom: "url", sourceUrl: url, source: url, warnings: ["This page could not be read. Enter its details manually or skip it for now."] };
+      }
+      if (controller.signal.aborted || householdSyncRef.current !== syncSession) return;
+      editingRecipeBaseRef.current = null; setEditingRecipeId(null); setReturnFromSnackRecipe(false);
+      setImportMode("url"); setImportUrl(url); setImportText(""); setPhotoRawText(""); setPhotoPreview(""); setPhotoFile(null); setCompressedPhotoFile(null);
+      applyDraft({ ...next, sourceUrl: next.sourceUrl || url, inboxUrl: url });
+      if (archived) setTagInput(archived.tagInput);
+    }
+    void openLink();
+    return () => controller.abort();
+  }, [batchUrl, draftScope]);
+
+  function refreshDeviceInbox() {
+    try { setDeviceInbox(readDeviceInbox(localStorage)); } catch { /* Writes report storage errors before dismissing a share. */ }
+  }
+  function dismissCapture() {
+    history.replaceState(history.state, "", cleanCaptureLocation(location.href));
+    setIncomingLinks(null);
+  }
+  async function changeInbox(urls: string[], include: boolean) {
+    if (!inboxReady || (cloudUser && !householdSyncRef.current?.ready)) return;
+    try {
+      if (cloudUser) {
+        updateState(current => {
+          const recipeInbox = { ...current.recipeInbox };
+          for (const url of urls) { if (include) recipeInbox[url] = true; else delete recipeInbox[url]; }
+          return { ...current, recipeInbox };
+        });
+        const session = householdSyncRef.current!;
+        if (include) dismissCapture();
+        setInboxMessage("Syncing your recipe inbox...");
+        const synced = await session.sync();
+        if (householdSyncRef.current !== session) return;
+        if (!synced) { setInboxMessage("Inbox changed on this device. Keep Weekwise open until household sync finishes."); return; }
+      } else {
+        for (const url of urls) setDeviceLink(localStorage, url, include);
+        if (include) dismissCapture();
+      }
+      setInboxMessage(include ? `${urls.length} ${urls.length === 1 ? "link" : "links"} added to ${cloudUser ? "the household inbox" : "this browser's inbox"}.` : "Link removed from the inbox.");
+    } catch { setInboxMessage("Your browser could not store all the changes. Keep this page open and try again."); }
+    finally { if (!cloudUser) refreshDeviceInbox(); }
+  }
+  function advanceInbox() {
+    setInboxBatch(current => current && current.index + 1 < current.urls.length ? { ...current, index: current.index + 1 } : null);
+  }
 
   useEffect(() => {
     // A previous render's effect must never re-journal state after switching accounts.
@@ -1314,6 +1401,9 @@ export default function Home() {
     const pendingDraft = pendingSavedDraftRef.current;
     if (saved && pendingDraft?.scope === draftScope && state.recipes.some(recipe => recipe.id === pendingDraft.recipeId)) {
       forgetDraft(pendingDraft.id);
+      if (pendingDraft.deviceInboxUrl) {
+        try { setDeviceLink(localStorage, pendingDraft.deviceInboxUrl, false); refreshDeviceInbox(); } catch { setInboxMessage("Recipe saved; the inbox link could not be removed."); }
+      }
       pendingSavedDraftRef.current = null;
     }
     if (!saved) {
@@ -1830,6 +1920,7 @@ export default function Home() {
     setImportStatus("Saving recipe...");
 
     try {
+      if (draft.inboxUrl && !inboxReady) throw new Error("Open an editable household before saving this shared recipe.");
       if (cloudHouseholdIdRef.current && !householdSyncRef.current?.ready) throw new Error("Load your cloud household before saving this recipe. Your draft is retained.");
       const saveScope = cloudHouseholdIdRef.current;
       const recipeId = editingRecipeId ?? createId("recipe");
@@ -1905,16 +1996,19 @@ export default function Home() {
 
         return {
           ...current,
+          ...(draft.inboxUrl && cloudUser ? { recipeInbox: Object.fromEntries(Object.entries(current.recipeInbox ?? {}).filter(([url]) => url !== draft.inboxUrl)) } : {}),
           recipes: [recipe, ...current.recipes]
         };
       });
 
-      pendingSavedDraftRef.current = { id: draft.id, recipeId, scope: draftScope };
+      pendingSavedDraftRef.current = { id: draft.id, recipeId, scope: draftScope, deviceInboxUrl: !cloudUser ? draft.inboxUrl : undefined };
       setImportText(""); setImportUrl(""); setPhotoRawText(""); setPhotoPreview("");
       applyDraft(emptyDraft());
       setEditingRecipeId(null);
       setImportMode("manual");
-      setActiveView(returnFromSnackRecipe ? "guided" : "recipes");
+      if (draft.inboxUrl) {
+        setInboxMessage(`Saved ${recipe.title}.`); advanceInbox();
+      } else setActiveView(returnFromSnackRecipe ? "guided" : "recipes");
       void syncPublishedRecipe(recipe).catch((error) => {
         const message = error instanceof Error ? error.message : "The shared recipe catalogue could not be updated.";
         setCloudMessage(`Recipe saved to this household. ${message}`);
@@ -2122,16 +2216,7 @@ export default function Home() {
     setImportStatus("Reading recipe page...");
 
     try {
-      const response = await fetch("/api/import/url", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ url: importUrl })
-      });
-      const payload = (await response.json()) as ImportDraft | { error?: string };
-      if (!response.ok || ("error" in payload && payload.error)) {
-        throw new Error("error" in payload && payload.error ? payload.error : "Import failed");
-      }
-      applyDraft(payload as ImportDraft);
+      applyDraft(await readRecipePage(importUrl));
     } catch (error) {
       applyDraft({
         ...emptyDraft(),
@@ -3255,7 +3340,17 @@ export default function Home() {
         {activeView === "add" && (
           <>
           {returnFromSnackRecipe && <button className="icon-text-button" type="button" onClick={() => setActiveView("guided")}><ChevronLeft size={16} />Return to snacks and extras</button>}
-          <AddRecipeView
+          <RecipeInboxPanel urls={Object.keys(inbox)} incoming={incomingLinks} destination={cloudUser ? state.settings.householdName : "this browser only"}
+            onSignIn={supabaseConfigured && accountChecked && !cloudUser ? () => { setSettingsGroup("Household"); setActiveView("settings"); } : undefined}
+            writable={inboxReady} readOnly={inboxReadOnly} inLibrary={savedLinks} message={inboxMessage} busy={Boolean(importStatus)}
+            batch={batch && batchUrl ? { current: batch.index + 1, total: batch.urls.length, url: batchUrl } : null}
+            onCollect={urls => changeInbox(urls, true)} onDismiss={dismissCapture} onRemove={url => changeInbox([url], false)}
+            onReview={urls => { setInboxMessage(""); setInboxBatch({ scope: draftScope, urls, index: 0 }); }}
+            onPause={() => { setInboxBatch(null); setInboxMessage("Review paused. Unsaved links remain in your inbox."); }}
+            onSkip={() => { advanceInbox(); setInboxMessage("Skipped for now. The link remains in your inbox."); if (draft.inboxUrl === batchUrl) { applyDraft(emptyDraft()); setImportMode("manual"); setImportUrl(""); } }} />
+          {batchUrl && draft.inboxUrl !== batchUrl ? <p role="status">Reading recipe page...</p> : <AddRecipeView
+            reviewingBatch={Boolean(batchUrl)}
+            hasNextInboxRecipe={Boolean(batch && batch.index + 1 < batch.urls.length)}
             recipes={state.recipes}
             excludedShoppingIngredients={state.settings.excludedShoppingIngredients ?? []}
             draftStorageStatus={draftStorageStatus}
@@ -3313,7 +3408,7 @@ export default function Home() {
             onUpdateInstruction={updateInstruction}
             onAddInstruction={addInstruction}
             onRemoveInstruction={removeInstruction}
-          />
+          />}
           </>
         )}
 
@@ -5230,6 +5325,7 @@ function RecipeDetailModal({
 }
 
 function AddRecipeView({
+  reviewingBatch, hasNextInboxRecipe,
   recipes, excludedShoppingIngredients, draftStorageStatus, draftArchive, onRestoreDraft, onDeleteDraft, measurementSystem,
   importMode,
   setImportMode,
@@ -5272,6 +5368,8 @@ function AddRecipeView({
   onAddInstruction,
   onRemoveInstruction
 }: {
+  reviewingBatch: boolean;
+  hasNextInboxRecipe: boolean;
   recipes: Recipe[];
   excludedShoppingIngredients: string[];
   draftStorageStatus: string;
@@ -5395,6 +5493,7 @@ function AddRecipeView({
   return (
     <div className="split-view recipe-review-workspace">
       <section className="import-panel">
+        {!reviewingBatch && <>
         <div className="recipe-review-stage"><span>1 Import</span><span>2 Review</span><span>3 Save</span></div>
         {draftArchive.length > 0 && <details className="draft-library"><summary>Saved drafts ({draftArchive.length})</summary>{draftArchive.map(record => <div className="draft-library-row" key={record.draft.id}><button className="text-button" type="button" onClick={() => onRestoreDraft(record)}>{record.draft.title || "Untitled draft"}<small>{new Date(record.savedAt).toLocaleString("en-GB")}</small></button><button type="button" className="icon-button danger" title={`Delete draft: ${record.draft.title || "Untitled draft"}`} onClick={() => onDeleteDraft(record.draft.id)}><Trash2 size={16} /></button></div>)}</details>}
         <div className="segmented-control" role="tablist" aria-label="Recipe import method">
@@ -5528,6 +5627,7 @@ function AddRecipeView({
             )}
           </form>
         )}
+        </>}
         <section className="recipe-source-preview" aria-label="Original recipe source">
           <h3>Original source</h3>
           {(draft.photoDataUrl || photoPreview) && <img src={draft.photoDataUrl || photoPreview} alt="Original recipe page" />}
@@ -5551,9 +5651,9 @@ function AddRecipeView({
             disabled={Boolean(importStatus) || issues.some(issue => issue.blocking)}
           >
             {importStatus === "Saving recipe..." ? <Loader2 className="spin" size={18} /> : <Check size={18} />}
-            {importStatus === "Saving recipe..." ? "Saving..." : editingRecipeId ? "Update recipe" : "Save recipe"}
+            {importStatus === "Saving recipe..." ? "Saving..." : editingRecipeId ? "Update recipe" : hasNextInboxRecipe ? "Save and review next" : "Save recipe"}
           </button>
-          <button type="button" className="icon-text-button danger" title="Discard this recipe draft without saving a recipe" disabled={Boolean(importStatus)} onClick={() => onDeleteDraft(draft.id)}><Trash2 size={16} />Clear recipe</button>
+          {!reviewingBatch && <button type="button" className="icon-text-button danger" title="Discard this recipe draft without saving a recipe" disabled={Boolean(importStatus)} onClick={() => onDeleteDraft(draft.id)}><Trash2 size={16} />Clear recipe</button>}
         </div>
 
         <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} ingredients · {issues.length} checks</strong><small>{draftStorageStatus}</small></div>

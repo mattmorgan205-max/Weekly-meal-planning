@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Send recipes to Weekwise",
+  "version": "1.0.0",
+  "description": "Send the recipe tabs you select to your Weekwise inbox.",
+  "permissions": ["tabs"],
+  "action": { "default_popup": "popup.html", "default_title": "Send selected recipe tabs to Weekwise" }
+}

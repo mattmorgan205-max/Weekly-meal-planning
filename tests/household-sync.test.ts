@@ -3,6 +3,15 @@ import assert from "node:assert/strict";
 import { HouseholdSync, mergeHousehold, same, type Json, type Snapshot, type Checkpoint } from "../lib/household-sync";
 
 const copy = <T>(v: T): T => structuredClone(v);
+test("recipe inbox shares from two devices merge, including during removal of a reviewed link", () => {
+  const a = "https://recipes.example/a", b = "https://recipes.example/b", c = "https://recipes.example/c";
+  const merged = mergeHousehold({}, { recipeInbox: { [a]: true } }, { recipeInbox: { [b]: true } });
+  assert.deepEqual(merged.conflicts, []);
+  assert.deepEqual(merged.state, { recipeInbox: { [a]: true, [b]: true } });
+  const saved = mergeHousehold(merged.state, { recipeInbox: { [b]: true } }, { recipeInbox: { [a]: true, [b]: true, [c]: true } });
+  assert.deepEqual(saved.conflicts, []);
+  assert.deepEqual(saved.state, { recipeInbox: { [b]: true, [c]: true } });
+});
 const initial = () => ({ recipes: [{ id: "soup", title: "Soup", servings: 4, ingredients: [{ id: "salt", quantity: 1 }] }], settings: { householdName: "Home" }, dayNotes: {}, shoppingChecks: {} });
 function server(state: Json | null = initial()) {
   let snapshot: Snapshot = { state: copy(state), version: state ? 1 : 0, applied: false };

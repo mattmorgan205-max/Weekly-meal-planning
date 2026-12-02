@@ -14,7 +14,7 @@ function load(path, dependencies = {}) {
   }, crypto: webcrypto, URL, Response, fetch: async () => new Response(html) });
   return exports;
 }
-const domain = load("lib/domain.ts");
+const domain = load("lib/domain.ts", { "./recipe-tags": load("lib/recipe-tags.ts") });
 const route = load("app/api/import/url/route.ts", { "@/lib/domain": domain });
 const importPage = async () => (await route.POST(new Request("https://weekwise.test/api/import/url", { method: "POST", body: JSON.stringify({ url: "https://example.test/recipe" }) }))).json();
 html = `<p>Prep: 15 mins Cook: 1 hour 20 mins</p><script type="application/ld+json">${JSON.stringify({ "@type": "Recipe", name: "Test soup", recipeYield: "4", recipeIngredient: ["<b>1½</b>&nbsp;tbsp olive oil", "&#50;00g carrots"], recipeInstructions: [{ text: "<p>Chop carrots.</p>" }, { text: "Chop carrots." }, { itemListElement: [{ text: "Simmer." }] }], totalTime: "PT1H35M" })}</script>`;

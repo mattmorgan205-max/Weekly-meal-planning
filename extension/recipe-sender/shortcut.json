@@ -1,0 +1,24 @@
+{
+  "WFWorkflowClientVersion": "3030.0.4",
+  "WFWorkflowMinimumClientVersion": 900,
+  "WFWorkflowIcon": {"WFWorkflowIconStartColor": 463140863, "WFWorkflowIconGlyphNumber": 59511},
+  "WFWorkflowTypes": ["ActionExtension"],
+  "WFWorkflowHasShortcutInputVariables": true,
+  "WFWorkflowNoInputBehavior": {"Name":"WFWorkflowNoInputBehaviorContinue"},
+  "WFWorkflowInputContentItemClasses": ["WFURLContentItem", "WFSafariWebPageContentItem"],
+  "WFWorkflowActions": [
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":0,"WFCondition":100,"WFInput":{"Type":"Variable","Variable":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ExtensionInput"}}}}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.detect.link","WFWorkflowActionParameters":{"WFInput":{"Value":{"Type":"ExtensionInput"},"WFSerializationType":"WFTextTokenAttachment"}}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":1}},
+    {"WFWorkflowActionIdentifier":"com.apple.mobilesafari.TabEntity","WFWorkflowActionParameters":{}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.choosefromlist","WFWorkflowActionParameters":{"WFSelectMultiple":true,"WFChooseFromListActionPrompt":"Choose recipe tabs for Weekwise"}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.repeat.each","WFWorkflowActionParameters":{"GroupingIdentifier":"D6F19A17-6A97-473B-A985-99157CB94AA3","WFControlFlowMode":0}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.gettext","WFWorkflowActionParameters":{"WFTextActionText":{"WFSerializationType":"WFTextTokenString","Value":{"string":"\ufffc","attachmentsByRange":{"{0, 1}":{"Type":"Variable","VariableName":"Repeat Item","Aggrandizements":[{"Type":"WFPropertyVariableAggrandizement","PropertyName":"url","PropertyUserInfo":"url"}]}}}}}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.repeat.each","WFWorkflowActionParameters":{"GroupingIdentifier":"D6F19A17-6A97-473B-A985-99157CB94AA3","WFControlFlowMode":2}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":2}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.text.combine","WFWorkflowActionParameters":{"WFTextSeparator":"New Lines"}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.urlencode","WFWorkflowActionParameters":{"WFEncodeMode":"Encode","UUID":"CE1D0D57-11E0-41EF-A56D-A5B400D36D5C"}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.url","WFWorkflowActionParameters":{"WFURLActionURL":{"WFSerializationType":"WFTextTokenString","Value":{"string":"https://weekly-meal-planning-alpha.vercel.app/#share=\ufffc","attachmentsByRange":{"{53, 1}":{"Type":"ActionOutput","OutputUUID":"CE1D0D57-11E0-41EF-A56D-A5B400D36D5C","OutputName":"URL Encoded Text"}}}}}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.openurl","WFWorkflowActionParameters":{}}
+  ]
+}

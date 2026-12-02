@@ -224,6 +224,7 @@ export type AppSettings = {
 };
 
 export type ImportDraft = {
+  inboxUrl?: string;
   confirmedTags?: string[];
   provenanceTags?: string[];
   householdTags?: string[];
@@ -254,6 +255,7 @@ export type ImportDraft = {
 };
 
 export type AppState = {
+  recipeInbox?: Record<string, true>;
   recipes: Recipe[];
   installedRecipePacks: string[];
   plannedMeals: PlannedMeal[];

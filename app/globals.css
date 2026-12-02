@@ -3986,3 +3986,20 @@ h3 {
   .settings-account-row .button-row { width: 100%; margin-left: 0; }
   .settings-group-switch button, .use-up-heading .text-button { min-height: 40px; }
 }
+.recipe-inbox { margin: 0 0 1rem; padding: .65rem 0; border-block: 1px solid #dcd5c9; }
+.recipe-inbox .inbox-bar, .recipe-inbox h2, .inbox-links li { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.recipe-inbox h2 { margin: 0 auto 0 0; font-size: 1rem; }
+.recipe-inbox h2 small { font-weight: 500; }
+.recipe-inbox p, .recipe-inbox dl { font-size: .875rem; margin: .5rem 0; }
+.recipe-inbox a { color: #246148; overflow-wrap: anywhere; }
+.inbox-setup summary { cursor: pointer; font-size: .875rem; }
+.inbox-setup[open] { flex-basis: 100%; }
+.inbox-setup dt { font-weight: 700; margin-top: .55rem; }
+.inbox-setup dd { margin: .2rem 0; max-width: 80ch; }
+.inbox-setup a svg { vertical-align: text-bottom; }
+.inbox-incoming, .inbox-progress { margin-top: .65rem; padding: .65rem; background: #e9f4ec; }
+.inbox-incoming ul, .inbox-links { max-height: 13rem; overflow: auto; }
+.inbox-incoming ul { padding-left: 1.2rem; }
+.inbox-links { padding: 0; }
+.inbox-links li { padding: .25rem 0; border-bottom: 1px solid #e4ded4; }
+.inbox-links li a, .inbox-progress a { flex: 1 1 11rem; min-width: 0; }
