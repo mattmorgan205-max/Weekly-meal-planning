@@ -78,7 +78,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
       <ShopCalendar key={`${shop.startDate}:${shop.endDate}`} shop={shop} plannedMeals={state.plannedMeals} extrasCount={state.manualShoppingItems.filter(item => item.shoppingRangeKey === `${shop.startDate}__${shop.endDate}`).length} onApply={onDates} onPending={setPendingDates} />
       {!pendingDates && dates.length > 0 && <DinerCalendar key={shop.startDate + ":" + shop.endDate} state={state} updateState={updateState}><HouseholdDinersEditor diners={diners} onChange={changeDiners} /></DinerCalendar>}
     </div>}
-    {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} preferenceScores={preferenceScores} reactions={reactions}>
+    {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} preferenceScores={preferenceScores} reactions={reactions} onOpenRecipe={onOpenRecipe}>
       {controls => <GuidedMealCalendar state={state} updateState={updateState} controls={controls} onOpenMeal={onOpenMeal} onOpenRecipe={onOpenRecipe} onRemove={onRemove} onAddLeftovers={onAddLeftovers} />}
     </GuidedMealWorkspace>}
     {step === 2 && extras}{step === 3 && supplies}{step === 4 && review}

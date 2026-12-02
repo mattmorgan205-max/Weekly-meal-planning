@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
-import { GripVertical, RefreshCw, Trash2, Wand2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, GripVertical, Trash2, Wand2, X } from "lucide-react";
 import { createId, type AppState, type PlannedMeal, type RecipeReaction } from "@/lib/domain";
 import { dinnerUseUpPage, type AutoDinnerPlanMode, type AutoDinnerPlanResult } from "@/lib/dinner-planner";
 import { shopDates } from "@/lib/guided-shop";
@@ -20,9 +20,9 @@ export type GuidedDragControls = {
 const dragType = "application/x-weekwise-guided-meal";
 const dayLabel = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" }).format(new Date(`${date}T12:00:00`));
 
-export function GuidedMealWorkspace({ state, updateState, preferenceScores, reactions, children }: {
+export function GuidedMealWorkspace({ state, updateState, preferenceScores, reactions, onOpenRecipe, children }: {
   state: AppState; updateState: UpdateState; preferenceScores: Record<string, number>;
-  reactions: Record<string, RecipeReaction>; children: (controls: GuidedDragControls) => ReactNode;
+  reactions: Record<string, RecipeReaction>; onOpenRecipe: (id: string) => void; children: (controls: GuidedDragControls) => ReactNode;
 }) {
   const shop = state.guidedShop!, dates = shopDates(shop.startDate, shop.endDate);
   const diners = state.settings.diners ?? [], codes = dinerBadgeCodes(diners);
@@ -41,6 +41,11 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
     return request ? dinnerUseUpPage(request, choicePage) : { choices: [], page: 0, hasMore: false };
   }, [state, start, end, mode, preferenceScores, reactions, choicePage]);
   const selected = matches.choices.find(c => JSON.stringify(c.keys) === choiceKey);
+  function browseMatches(direction: -1 | 1) {
+    if (direction < 0 ? matches.page === 0 : !matches.hasMore) return;
+    setChoiceKey(null);
+    setChoicePage(matches.page + direction);
+  }
   function resetMatches() { setChoicePage(0); setChoiceKey(null); }
   function clearCalendar() {
     updateState(current => {
@@ -122,9 +127,15 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
           }} /></div>
         {state.useUpIngredients.some(value => value.trim()) && <div className="guided-food-matches" role="group" aria-label="Matching meals">
           <div className="use-up-heading"><strong>Matching meals</strong>
-            {(matches.hasMore || matches.page > 0) && <button type="button" className="text-button" onClick={() => {
-              setChoiceKey(null); setChoicePage(matches.hasMore ? matches.page + 1 : 0);
-            }}><RefreshCw size={14} />{matches.hasMore ? "Other combinations" : "First combinations"}</button>}
+            {(matches.hasMore || matches.page > 0) && <div className="use-up-pager" role="group" aria-label="Combination pages"
+              onKeyDown={event => {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+                event.preventDefault(); browseMatches(event.key === "ArrowLeft" ? -1 : 1);
+              }}>
+              <button type="button" className="icon-button" title="Previous combinations" aria-label="Previous combinations" aria-disabled={matches.page === 0} onClick={() => browseMatches(-1)}><ChevronLeft size={16} /></button>
+              <span role="status">Page {matches.page + 1}</span>
+              <button type="button" className="icon-button" title="Next combinations" aria-label="Next combinations" aria-disabled={!matches.hasMore} onClick={() => browseMatches(1)}><ChevronRight size={16} /></button>
+            </div>}
           </div>
           {matches.choices.length ? <div className="use-up-pair">{matches.choices.map((choice, i) => {
             const key = JSON.stringify(choice.keys), checked = choice === selected;
@@ -133,7 +144,7 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
                 <span>Combination {matches.page * 2 + i + 1}<small>Uses {choice.covered.length} of {choice.covered.length + choice.missing.length}: {choice.covered.join(", ")}</small></span></label>
               <div className="use-up-recommendation">{choice.recipeIds.map(id => {
                 const title = state.recipes.find(r => r.id === id)!.title;
-                return <div key={id}>{handle({ kind: "recipe", id }, title)}<strong>{title}</strong></div>;
+                return <div key={id}>{handle({ kind: "recipe", id }, title)}<button type="button" className="use-up-recipe-title" aria-haspopup="dialog" onClick={() => onOpenRecipe(id)}>{title}</button></div>;
               })}</div>
               {choice.missing.length > 0 && <small>Still to use: {choice.missing.join(", ")}</small>}
             </div>;

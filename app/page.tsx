@@ -5107,10 +5107,21 @@ function RecipeDetailModal({
   const ingredients = portions ? plannedRecipeIngredients(recipe, portions) : recipe.ingredients;
   const sourceLabel = recipe.source && !isHttpUrl(recipe.source) ? recipe.source : undefined;
   const sourceUrl = recipe.sourceUrl ?? (recipe.source && isHttpUrl(recipe.source) ? recipe.source : undefined);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      trigger?.focus({ preventScroll: true });
+    };
+  }, []);
 
   return (
-    <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
-      <section className="modal-panel recipe-detail-modal" role="dialog" aria-label={recipe.title} aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+    <dialog className="modal-backdrop recipe-detail-backdrop" ref={dialogRef} aria-label={recipe.title}
+      onCancel={event => { event.preventDefault(); onClose(); }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="modal-panel recipe-detail-modal">
         <div className="modal-heading">
           <div>
             <p className="eyebrow">Recipe</p>
@@ -5214,7 +5225,7 @@ function RecipeDetailModal({
           </section>
         ) : null}
       </section>
-    </div>
+    </dialog>
   );
 }
 

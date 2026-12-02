@@ -1344,6 +1344,9 @@ h3 {
   color: var(--muted);
 }
 
+.recipe-detail-backdrop { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; color: inherit; background: transparent; }
+.recipe-detail-backdrop:not([open]) { display: none; }
+.recipe-detail-backdrop::backdrop { background: rgba(40, 35, 29, 0.36); }
 .recipe-detail-modal {
   width: min(880px, 100%);
 }
@@ -3812,7 +3815,16 @@ h3 {
 .use-up-option label input { flex: none; width: 15px; height: 15px; min-height: 0; margin: 0; accent-color: var(--guided-accent); }
 .use-up-recommendation { display: flex; flex-wrap: wrap; gap: 0 12px; }
 .use-up-recommendation > div { display: flex; align-items: center; font-size: .8rem; min-width: 0; }
-.use-up-recommendation strong { overflow-wrap: anywhere; }
+.use-up-recipe-title { min-width: 0; min-height: 24px; padding: 0; border: 0; background: transparent; text-align: left; color: var(--green-dark); font: inherit; font-weight: 650; overflow-wrap: anywhere; text-decoration: underline; text-underline-offset: 2px; }
+.use-up-recipe-title:hover, .use-up-recipe-title:focus-visible { text-decoration-thickness: 2px; }
+.use-up-pager { display: inline-flex; align-items: center; gap: 6px; }
+.use-up-pager span { font-size: .77rem; font-variant-numeric: tabular-nums; }
+.use-up-pager .icon-button { width: 30px; height: 30px; min-height: 30px; padding: 0; }
+.use-up-pager [aria-disabled="true"] { opacity: .45; cursor: default; }
+@media (pointer: coarse) {
+  .use-up-pager .icon-button { width: 44px; height: 44px; }
+  .use-up-recipe-title { min-height: 36px; }
+}
 .use-up-recommendation .icon-button { flex: none; width: 24px; min-height: 24px; height: 24px; padding: 0; background: transparent; border: 0; }
 .guided-calendar-toolbar .calendar-clear { min-height: 28px; padding: 3px 7px; margin-left: auto; font-size: .78rem; }
 @media (max-width: 760px) {
