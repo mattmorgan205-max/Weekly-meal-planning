@@ -13,7 +13,7 @@ export function calendarRange(anchor: string, date: string) {
   return shopDates(start, end).length ? { start, end } : null;
 }
 
-export type GuidedMealSource = { kind: "planned" | "parked" | "new"; meal: PlannedMeal };
+export type GuidedMealSource = { kind: "planned" | "new"; meal: PlannedMeal };
 export type GuidedMealSlot = "lunch" | "dinner";
 
 export function mealCalendarDays(start: string, end: string) {
@@ -63,21 +63,18 @@ function destinationError(state: AppState, meal: PlannedMeal, date: string, slot
   return null;
 }
 
-export function placeGuidedMeal(state: AppState, source: GuidedMealSource, date: string | null, slot: GuidedMealSlot = "dinner", targetMealId?: string): { state: AppState; error?: string } {
+export function placeGuidedMeal(state: AppState, source: GuidedMealSource, date: string, slot: GuidedMealSlot = "dinner", targetMealId?: string): { state: AppState; error?: string } {
   const shop = state.guidedShop;
   if (!shop) return { state, error: "Start a shop first." };
-  const parked = shop.unplannedMeals ?? [];
   const meal = source.kind === "planned" ? state.plannedMeals.find(row => row.id === source.meal.id)
-    : source.kind === "parked" ? parked.find(row => row.id === source.meal.id) : source.meal;
+    : source.meal;
   if (!meal || meal.notes === "Guided dinner status") return { state, error: "Choose a meal to move." };
-  if (date && source.kind === "planned" && meal.date === date && meal.slot === slot) return { state };
-  if (date) {
-    const error = destinationError(state, meal, date, slot);
-    if (error) return { state, error };
-  }
-  const occupants = date ? state.plannedMeals.filter(row => row.date === date && row.slot === slot && row.id !== meal.id && (!targetMealId || row.id === targetMealId)) : [];
+  if (source.kind === "planned" && meal.date === date && meal.slot === slot) return { state };
+  const error = destinationError(state, meal, date, slot);
+  if (error) return { state, error };
+  const occupants = state.plannedMeals.filter(row => row.date === date && row.slot === slot && row.id !== meal.id && (!targetMealId || row.id === targetMealId));
   if (targetMealId && !occupants.length) return { state, error: "That meal has moved. Choose its new slot." };
-  if (source.kind === "planned" && occupants.length > 1) return { state, error: "Drop onto a particular meal to swap it." };
+  if (occupants.length > 1) return { state, error: "Choose a particular meal to replace or swap." };
   const swap = source.kind === "planned" && (meal.slot === "lunch" || meal.slot === "dinner") && occupants.length === 1;
   if (swap) {
     const error = destinationError(state, occupants[0], meal.date, meal.slot as GuidedMealSlot);
@@ -92,16 +89,17 @@ export function placeGuidedMeal(state: AppState, source: GuidedMealSource, date:
   };
   const removedIds = new Set([meal.id, ...occupants.map(row => row.id)]);
   const plannedMeals = state.plannedMeals.filter(row => !removedIds.has(row.id));
-  const unplannedMeals = parked.filter(row => !removedIds.has(row.id));
-  if (date) plannedMeals.push(move(meal, date, slot)); else unplannedMeals.push(meal);
-  if (swap) plannedMeals.push(move(occupants[0], meal.date, meal.slot as GuidedMealSlot)); else unplannedMeals.push(...occupants);
-  return { state: { ...state, plannedMeals, guidedShop: { ...shop, unplannedMeals } } };
+  plannedMeals.push(move(meal, date, slot));
+  if (swap) plannedMeals.push(move(occupants[0], meal.date, meal.slot as GuidedMealSlot));
+  return { state: { ...state, plannedMeals } };
 }
 
 export function applyGuidedDinnerPreview(state: AppState, plan: AutoDinnerPlanResult) {
   return plan.entries.reduce((current, entry) => {
     if (plan.mode === "fill" && current.plannedMeals.some(meal => meal.date === entry.date && meal.slot === "dinner")) return current;
-    return placeGuidedMeal(current, { kind: "new", meal: mealFromDinnerEntry(entry, current.settings.defaultPeople) }, entry.date).state;
+    const base = plan.mode === "replace" ? { ...current, plannedMeals: current.plannedMeals.filter(meal => meal.date !== entry.date || meal.slot !== "dinner") } : current;
+    const placed = placeGuidedMeal(base, { kind: "new", meal: mealFromDinnerEntry(entry, current.settings.defaultPeople) }, entry.date);
+    return placed.error ? current : placed.state;
   }, state);
 }
 

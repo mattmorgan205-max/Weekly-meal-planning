@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commonExtraUsageForProfile, draftToRecipe, recipeToDraft, occasionalItemsForProfile, recordCompletedShoppingList, recordManualExtraUsage, seedState, type AppState, type DinnerAttendance, type PlannedMeal, type Recipe, type ShoppingListItem } from "../lib/domain";
 import { addedShopExtras, supplyRequirement, dinerIsSelected, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, resolveSupply, scaleMealPortions, setAttendance, shopDates, shopIsFinalized, shopSignature } from "../lib/guided-shop";
-import { buildAutoDinnerPlan, dinnerUseUpChoices } from "../lib/dinner-planner";
+import { buildAutoDinnerPlan, bestDinnerUseUpChoice } from "../lib/dinner-planner";
 import { addLeftoverMeal, applyGuidedDinnerPreview, buildGuidedCalendarPlan, clearGuidedCalendar, guidedPlanRequest, calendarDays, calendarRange, mealCalendarDays, mealFromDinnerEntry, mealSource, placeGuidedMeal, removeDinnerPreviewEntry } from "../lib/guided-planning";
 import { assignSnackGroup, defaultSnackGroups, setSnackSelection, snackColumn, snackRecipeGroups } from "../lib/snacks";
 import { copyAttendanceToDates } from "../lib/guided-shop";
@@ -383,19 +383,13 @@ test("moving between occupied dinner days swaps meals and scales diner-controlle
   assert.equal(result.state.plannedMeals.find(row => row.id === "first")?.extraSideIngredients?.[0].quantity, 400);
   assert.equal(result.state.plannedMeals.find(row => row.id === "second")?.date, start);
   assert.equal(result.state.plannedMeals.find(row => row.id === "second")?.peopleCount, 1.5);
-  assert.equal(result.state.guidedShop!.unplannedMeals!.length, 0);
+  assert.equal(result.state.guidedShop, current.guidedShop);
 });
-test("new suggestions park displaced dinners and unscheduling removes ingredients without deleting the meal", () => {
+test("replacing a dinner does not create an invisible waiting list", () => {
   const current = state(); current.plannedMeals = [meal("old")];
   const result = placeGuidedMeal(current, { kind: "new", meal: meal("new") }, start).state;
   assert.deepEqual(result.plannedMeals.map(row => row.id), ["new"]);
-  assert.deepEqual(result.guidedShop!.unplannedMeals!.map(row => row.id), ["old"]);
-  const parked = placeGuidedMeal(result, { kind: "planned", meal: result.plannedMeals[0] }, null).state;
-  assert.equal(requiredShopItems(parked, parked.guidedShop!).length, 0);
-  assert.equal(parked.guidedShop!.unplannedMeals!.length, 2);
-  const restored = placeGuidedMeal(parked, { kind: "parked", meal: meal("old") }, start).state;
-  assert.equal(restored.plannedMeals[0].id, "old"); assert.equal(restored.guidedShop!.unplannedMeals!.length, 1);
-  assert.equal(restored.plannedMeals[0].peopleCount, 2);
+  assert.equal(result.guidedShop, current.guidedShop);
 });
 test("drops reject restricted diners, zero diners, blocked and outside dates without losing data", () => {
   const current = state(); current.recipes = [recipe("r", true)]; current.dinnerAttendance![start] = attendance(true);
@@ -416,20 +410,23 @@ test("swaps check the displaced meal against the original day's diners", () => {
   const result = placeGuidedMeal(current, { kind: "planned", meal: current.plannedMeals[0] }, nextDay);
   assert.match(result.error!, /Cannot swap/); assert.equal(result.state, current);
 });
-test("moving multiple dinners parks all displaced meals without deleting lunch or manual portion overrides", () => {
+test("a manual drop on a multi-meal slot must choose which meal to replace", () => {
   const current = state(); current.plannedMeals = [meal("a"), meal("b"), { ...meal("lunch"), slot: "lunch" }];
-  const result = placeGuidedMeal(current, { kind: "new", meal: meal("new", 6) }, start).state;
-  assert.equal(result.plannedMeals.length, 2); assert.equal(result.plannedMeals.find(row => row.id === "new")?.peopleCount, 6);
-  assert.deepEqual(result.guidedShop!.unplannedMeals!.map(row => row.id), ["a", "b"]);
+  const source = { kind: "new" as const, meal: meal("new", 6) };
+  assert.equal(placeGuidedMeal(current, source, start).state, current);
+  const result = placeGuidedMeal(current, source, start, "dinner", "a").state;
+  assert.deepEqual(result.plannedMeals.map(m => m.id), ["b", "lunch", "new"]);
+  assert.equal(result.plannedMeals[2].peopleCount, 6);
 });
-test("applying dinner previews preserves manual meals in fill mode and parks them in replace mode", () => {
-  const current = state(); current.plannedMeals = [meal("old")]; current.dinnerAttendance![start] = attendance(true);
+test("applying dinner previews preserves manual meals in fill mode and replaces the whole dinner in replace mode", () => {
+  const current = state(); current.plannedMeals = [meal("old"), meal("another")]; current.dinnerAttendance![start] = attendance(true);
   const preview = buildAutoDinnerPlan({ startDate: start, endDate: start, mode: "replace", recipes: current.recipes, plannedMeals: current.plannedMeals, peopleCount: 4, ingredientAliases: {}, useUpIngredients: [], dinnerAttendance: current.dinnerAttendance });
   const filled = applyGuidedDinnerPreview(current, { ...preview, mode: "fill" });
   assert.equal(filled.plannedMeals[0].id, "old");
   const replaced = applyGuidedDinnerPreview(current, preview);
   assert.equal(replaced.plannedMeals[0].peopleCount, 1.5);
-  assert.equal(replaced.guidedShop!.unplannedMeals![0].id, "old");
+  assert.equal(replaced.plannedMeals.length, 1);
+  assert.equal(replaced.guidedShop, current.guidedShop);
 });
 test("confirmed diners override nursery notes while unconfirmed dates keep the legacy rule", () => {
   const restricted = recipe("restricted", true);
@@ -754,7 +751,7 @@ test("a chosen pair gets the first compatible dinners, including optional ingred
   s.dinnerAttendance = Object.fromEntries(shopDates(start, end).map(day => [day, attendance(day !== "2026-11-26")]));
   const options = { startDate: start, endDate: end, mode: "fill" as const };
   const request = guidedPlanRequest(s, options)!;
-  const choice = dinnerUseUpChoices(request).find(c => c.recipeIds.length === 2)!;
+  const choice = bestDinnerUseUpChoice(request)!;
   assert.deepEqual(choice.recipeIds, ["mild", "spicy"]);
   for (const variationSeed of [0, 1, 3]) {
     const plan = buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: choice.keys, variationSeed })!;
@@ -763,12 +760,33 @@ test("a chosen pair gets the first compatible dinners, including optional ingred
     assert.equal(plan.entries.find(e => e.recipeId === "spicy")?.date, "2026-11-26");
     assert.ok(!plan.entries.some(e => ["another", "keep"].includes(e.recipeId)));
   }
-  const single = dinnerUseUpChoices(request).find(c => c.recipeIds.length === 1)!;
+  const single = bestDinnerUseUpChoice({ ...request, endDate: "2026-11-24" })!;
+  assert.equal(single.recipeIds.length, 1);
   assert.equal(buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: single.keys })!.entries.filter(e => e.coveredUseUpIngredients.length).length, 1);
   assert.ok(buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: [] })!.entries.every(e => !e.coveredUseUpIngredients.length));
   s.dinnerAttendance["2026-11-26"] = attendance(true);
-  assert.ok(dinnerUseUpChoices(guidedPlanRequest(s, options)!).every(c => !c.recipeIds.includes("spicy")));
+  assert.deepEqual(bestDinnerUseUpChoice(guidedPlanRequest(s, options)!)?.recipeIds, ["mild"]);
   assert.equal(buildGuidedCalendarPlan(s, { ...options, selectedUseUpKeys: choice.keys })!.entries.length, 0);
+});
+
+test("best use-up dinner or pair maximises distinct foods, then minimises dinners", () => {
+  const s = state();
+  const dinner = (id: string, ...names: string[]) => ({ ...recipe(id), ingredients: names.map((name, i) => ({ ...recipe(id).ingredients[0], id: id + i, name })) });
+  s.recipes = [dinner("soup", "carrots"), dinner("tray", "cauliflower florets", "carrot"), dinner("casserole", "pork sausages"),
+    dinner("rolls", "sausage rolls", "cauliflower cheese sauce", "carrot juice")];
+  s.useUpIngredients = ["cauliflower, sausages, carrots"];
+  const options = { startDate: start, endDate: end, mode: "fill" as const };
+  const best = () => bestDinnerUseUpChoice(guidedPlanRequest(s, options)!)!;
+  const pair = best();
+  assert.deepEqual(pair.recipeIds.sort(), ["casserole", "tray"]);
+  assert.deepEqual(pair.covered, ["cauliflower", "sausages", "carrots"]); assert.deepEqual(pair.missing, []);
+  assert.equal(bestDinnerUseUpChoice(guidedPlanRequest(s, { ...options, endDate: start })!)?.recipeIds.join(), "tray");
+  s.recipes.push(dinner("one pot", "cauliflower", "pork sausages", "carrot"));
+  assert.deepEqual(best().recipeIds, ["one pot"]);
+  s.recipes = s.recipes.filter(r => r.id === "rolls" || r.id === "soup");
+  assert.deepEqual(best().recipeIds, ["soup"]); assert.deepEqual(best().missing, ["cauliflower", "sausages"]);
+  s.recipes = [dinner("specialist", "chorizo sausages", "vegan sausages")];
+  assert.equal(best(), null);
 });
 
 test("calendar clear removes only this shop's lunches and dinners, leaving other plans and shop choices untouched", () => {

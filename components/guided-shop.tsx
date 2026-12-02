@@ -69,7 +69,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
     <div className="guided-shop-heading"><div><strong>{dateLabel(shop.startDate)} to {dateLabel(shop.endDate)}</strong><span className="muted">{shop.completedAt && finalised ? "Shopping complete" : finalised ? "List prepared" : shop.finalizedAt ? "List needs updating" : "Shop in progress"}</span></div>
       <button className="text-button" type="button" onClick={() => setNewShop(true)}><Plus size={16} />New shop</button></div>
     {newShop && <div className="shop-notice"><strong>Start the next shop?</strong><p>This shop's inclusion history is kept. The next shop starts with fresh supply and basket checks.</p><div className="button-row">
-      <button className="primary-button" type="button" onClick={() => { const start = formatDateKey(addDays(new Date(`${shop.endDate}T12:00:00`), 1)); updateState(current => ({ ...current, guidedShop: { ...createShop(start, formatDateKey(addDays(new Date(`${start}T12:00:00`), 6))), unplannedMeals: current.guidedShop?.unplannedMeals } })); setNewShop(false); }}>Start next shop</button>
+      <button className="primary-button" type="button" onClick={() => { const start = formatDateKey(addDays(new Date(`${shop.endDate}T12:00:00`), 1)); updateState(current => ({ ...current, guidedShop: createShop(start, formatDateKey(addDays(new Date(`${start}T12:00:00`), 6))) })); setNewShop(false); }}>Start next shop</button>
       <button className="text-button" type="button" onClick={() => setNewShop(false)}>Cancel</button></div></div>}
     <nav className="guided-steps" aria-label="Guided shop steps">{guidedSteps.map((label, index) => <button type="button" key={label} className={step === index ? "active" : ""} aria-current={step === index ? "step" : undefined}
       disabled={pendingDates && index !== 0} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>
@@ -78,7 +78,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
       <ShopCalendar key={`${shop.startDate}:${shop.endDate}`} shop={shop} plannedMeals={state.plannedMeals} extrasCount={state.manualShoppingItems.filter(item => item.shoppingRangeKey === `${shop.startDate}__${shop.endDate}`).length} onApply={onDates} onPending={setPendingDates} />
       {!pendingDates && dates.length > 0 && <DinerCalendar key={shop.startDate + ":" + shop.endDate} state={state} updateState={updateState}><HouseholdDinersEditor diners={diners} onChange={changeDiners} /></DinerCalendar>}
     </div>}
-    {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} preferenceScores={preferenceScores} reactions={reactions} onOpenRecipe={onOpenRecipe}>
+    {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} preferenceScores={preferenceScores} reactions={reactions}>
       {controls => <GuidedMealCalendar state={state} updateState={updateState} controls={controls} onOpenMeal={onOpenMeal} onOpenRecipe={onOpenRecipe} onRemove={onRemove} onAddLeftovers={onAddLeftovers} />}
     </GuidedMealWorkspace>}
     {step === 2 && extras}{step === 3 && supplies}{step === 4 && review}

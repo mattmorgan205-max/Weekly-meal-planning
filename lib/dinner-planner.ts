@@ -170,13 +170,17 @@ function useUpTargets(values: string[], ingredientAliases: Record<string, string
   );
 }
 
+const useUpEquivalents = [
+  ["onion", "red onion", "white onion"],
+  ["pepper", "red pepper", "yellow pepper", "green pepper"],
+  ["cauliflower", "cauliflower floret"],
+  ["broccoli", "broccoli floret"],
+  ["sausage", "pork sausage"]
+];
+
 function ingredientNamesMatch(targetName: string, ingredientName: string) {
   if (targetName === ingredientName) return true;
-  const interchangeableGroups = [
-    new Set(["onion", "red onion", "white onion"]),
-    new Set(["pepper", "red pepper", "yellow pepper", "green pepper"])
-  ];
-  return interchangeableGroups.some((group) => group.has(targetName) && group.has(ingredientName));
+  return useUpEquivalents.some(group => group.includes(targetName) && group.includes(ingredientName));
 }
 
 function categoryFromText(text: string): DinnerCategory {
@@ -629,26 +633,19 @@ function dinnerPool(request: AutoDinnerPlanRequest, dates: string[]) {
   return { openDates, preservedMeals, fixedRecipeDinners, targets, allCandidates, dateCompatibleCandidates };
 }
 
-// Offer only combinations that can actually be placed, including their optional ingredients and sides.
-export function dinnerUseUpChoices(request: AutoDinnerPlanRequest) {
+// A pair must cover more foods than either dinner alone and fit on two eligible dates.
+export function bestDinnerUseUpChoice(request: AutoDinnerPlanRequest) {
   const dates = dateKeysBetween(request.startDate, request.endDate);
-  if (!dates.length || !request.useUpIngredients.some(value => value.trim())) return [];
+  if (!dates.length || !request.useUpIngredients.some(value => value.trim())) return null;
   const { openDates, targets, dateCompatibleCandidates } = dinnerPool(request, dates);
-  const choices: { keys: string[]; recipeIds: string[]; covered: string[]; missing: string[] }[] = [];
-  const seen = new Set<string>();
   for (const option of rankedUseUpOptions(dateCompatibleCandidates, targets, 0)) {
-    const ids = option.candidates.map(candidate => candidate.recipe.id);
-    const signature = JSON.stringify([...ids].sort());
-    if (seen.has(signature)) continue;
     const placed = assignUseUpCandidatesToDates(option.candidates, openDates, request.dayNotes, request.dinnerAttendance);
-    if (placed.length !== ids.length) continue;
-    seen.add(signature);
-    choices.push({ keys: placed.map(row => row.candidate.key), recipeIds: placed.map(row => row.candidate.recipe.id),
+    if (placed.length !== option.candidates.length) continue;
+    return { keys: placed.map(row => row.candidate.key), recipeIds: placed.map(row => row.candidate.recipe.id),
       covered: targets.filter(t => option.coverage.includes(t.canonicalName)).map(t => t.displayName),
-      missing: targets.filter(t => !option.coverage.includes(t.canonicalName)).map(t => t.displayName) });
-    if (choices.length === 3) break;
+      missing: targets.filter(t => !option.coverage.includes(t.canonicalName)).map(t => t.displayName) };
   }
-  return choices;
+  return null;
 }
 
 export function buildAutoDinnerPlan(request: AutoDinnerPlanRequest): AutoDinnerPlanResult {

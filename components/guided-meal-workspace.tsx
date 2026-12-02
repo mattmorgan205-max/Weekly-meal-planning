@@ -1,29 +1,28 @@
 "use client";
 
 import { Fragment, useMemo, useState, type DragEvent, type HTMLAttributes, type ReactNode } from "react";
-import { CalendarPlus, GripVertical, Trash2, Wand2, X } from "lucide-react";
+import { GripVertical, Trash2, Wand2, X } from "lucide-react";
 import { createId, type AppState, type PlannedMeal, type RecipeReaction } from "@/lib/domain";
-import { dinnerUseUpChoices, type AutoDinnerPlanMode, type AutoDinnerPlanResult } from "@/lib/dinner-planner";
+import { bestDinnerUseUpChoice, type AutoDinnerPlanMode, type AutoDinnerPlanResult } from "@/lib/dinner-planner";
 import { shopDates } from "@/lib/guided-shop";
 import { applyGuidedDinnerPreview, buildGuidedCalendarPlan, clearGuidedCalendar, guidedPlanRequest, inGuidedMealCalendar, placeGuidedMeal, type GuidedMealSource, type GuidedMealSlot } from "@/lib/guided-planning";
 
 import { DinerBadge, dinerBadgeCodes } from "./diner-badge";
 
-type Payload = { kind: "planned" | "parked" | "recipe"; id: string };
+type Payload = { kind: "planned" | "recipe"; id: string };
 type UpdateState = (updater: (state: AppState) => AppState) => void;
 export type GuidedDragControls = {
-  dropProps: (date: string | null, slot?: GuidedMealSlot, targetMealId?: string) => HTMLAttributes<HTMLElement>;
+  dropProps: (date: string, slot?: GuidedMealSlot, targetMealId?: string) => HTMLAttributes<HTMLElement>;
   mealDragProps: (meal: PlannedMeal) => HTMLAttributes<HTMLElement>;
   moveControl: (meal: PlannedMeal) => ReactNode;
   suggestDinner: (date: string) => void;
-  parkMeal: (meal: PlannedMeal) => void;
 };
 const dragType = "application/x-weekwise-guided-meal";
 const dayLabel = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short" }).format(new Date(`${date}T12:00:00`));
 
-export function GuidedMealWorkspace({ state, updateState, preferenceScores, reactions, onOpenRecipe, children }: {
+export function GuidedMealWorkspace({ state, updateState, preferenceScores, reactions, children }: {
   state: AppState; updateState: UpdateState; preferenceScores: Record<string, number>;
-  reactions: Record<string, RecipeReaction>; onOpenRecipe: (id: string) => void; children: (controls: GuidedDragControls) => ReactNode;
+  reactions: Record<string, RecipeReaction>; children: (controls: GuidedDragControls) => ReactNode;
 }) {
   const shop = state.guidedShop!, dates = shopDates(shop.startDate, shop.endDate);
   const diners = state.settings.diners ?? [], codes = dinerBadgeCodes(diners);
@@ -36,11 +35,11 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
   const [choiceKey, setChoiceKey] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false), [calendarVersion, setCalendarVersion] = useState(0);
   const calendarCount = state.plannedMeals.filter(meal => inGuidedMealCalendar(meal, shop)).length;
-  const choices = useMemo(() => {
+  const choice = useMemo(() => {
     const request = guidedPlanRequest(state, { startDate: start, endDate: end, mode, recipePreferenceScores: preferenceScores, recipeReactions: reactions });
-    return request ? dinnerUseUpChoices(request) : [];
+    return request ? bestDinnerUseUpChoice(request) : null;
   }, [state, start, end, mode, preferenceScores, reactions]);
-  const selectedChoice = choices.find(choice => JSON.stringify(choice.keys) === choiceKey);
+  const selected = Boolean(choice && JSON.stringify(choice.keys) === choiceKey);
   function clearCalendar() {
     updateState(current => {
       if (current.guidedShop?.id !== shop.id || current.guidedShop.startDate !== shop.startDate || current.guidedShop.endDate !== shop.endDate) return current;
@@ -52,7 +51,7 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
     updateState(current => {
       if (current.guidedShop?.id !== shop.id) return current;
       const plan = buildGuidedCalendarPlan(current, { startDate: date ? shop.startDate : start, endDate: date ? shop.endDate : end,
-        selectedUseUpKeys: date ? undefined : selectedChoice?.keys ?? [], targetDate: date, mode, variationSeed: variation, recipePreferenceScores: preferenceScores, recipeReactions: reactions });
+        selectedUseUpKeys: date ? undefined : (selected && choice ? choice.keys : []), targetDate: date, mode, variationSeed: variation, recipePreferenceScores: preferenceScores, recipeReactions: reactions });
       if (!plan) return current;
       const count = plan.entries.length;
       if (count && !date) setChoiceKey(null);
@@ -65,21 +64,21 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
     });
   }
   function sourceFor(payload: Payload, current = state): GuidedMealSource | null {
-    if (payload.kind === "planned" || payload.kind === "parked") {
-      const meal = (payload.kind === "planned" ? current.plannedMeals : current.guidedShop?.unplannedMeals ?? []).find(row => row.id === payload.id);
+    if (payload.kind === "planned") {
+      const meal = current.plannedMeals.find(row => row.id === payload.id);
       return meal ? { kind: payload.kind, meal } : null;
     }
     const recipe = current.recipes.find(row => row.id === payload.id);
     return recipe ? { kind: "new", meal: { id: createId("meal"), date: start, slot: "dinner", recipeId: recipe.id, peopleCount: current.settings.defaultPeople, portionSource: "diners", notes: "Uses food already at home" } } : null;
   }
-  function place(payload: Payload, date: string | null, slot: GuidedMealSlot = "dinner", targetMealId?: string) {
+  function place(payload: Payload, date: string, slot: GuidedMealSlot = "dinner", targetMealId?: string) {
     const source = sourceFor(payload);
     if (!source) return;
     const result = placeGuidedMeal(state, source, date, slot, targetMealId);
     if (result.error) { setMessage(result.error); return; }
     if (result.state === state) { setPlacement(null); return; }
     updateState(current => {
-      const freshSource = payload.kind === "planned" || payload.kind === "parked" ? sourceFor(payload, current) : source;
+      const freshSource = payload.kind === "planned" ? sourceFor(payload, current) : source;
       if (!freshSource) return current;
       const next = placeGuidedMeal(current, freshSource, date, slot, targetMealId);
       if (next.error) return current;
@@ -87,30 +86,20 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
     });
     setLastPlan(null);
     setPlacement(null); setDragging(null); setOver(null);
-    setMessage(date ? `Meal scheduled for ${dayLabel(date)}, ${slot}.` : "Meal moved to Meals to place.");
+    setMessage(`Meal scheduled for ${dayLabel(date)}, ${slot}.`);
   }
   function dragProps(payload: Payload): HTMLAttributes<HTMLElement> {
     return { draggable: true, onDragStart: event => { event.dataTransfer.setData(dragType, JSON.stringify(payload)); event.dataTransfer.effectAllowed = payload.kind === "recipe" ? "copy" : "move"; setDragging(payload); }, onDragEnd: () => { setDragging(null); setOver(null); } };
   }
-  function dropProps(date: string | null, slot: GuidedMealSlot = "dinner", targetMealId?: string): HTMLAttributes<HTMLElement> {
-    const key = date ? `${date}:${slot}:${targetMealId ?? ""}` : "parked";
+  function dropProps(date: string, slot: GuidedMealSlot = "dinner", targetMealId?: string): HTMLAttributes<HTMLElement> {
+    const key = `${date}:${slot}:${targetMealId ?? ""}`;
     return { className: over === key ? "is-drop-target" : undefined,
       onDragOver: event => { if (!event.dataTransfer.types.includes(dragType)) return; event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = dragging?.kind === "recipe" ? "copy" : "move"; setOver(key); },
       onDragLeave: event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); },
-      onDrop: (event: DragEvent<HTMLElement>) => { event.preventDefault(); event.stopPropagation(); setOver(null); try { const payload = JSON.parse(event.dataTransfer.getData(dragType)) as Payload; if (["planned", "parked", "recipe"].includes(payload.kind) && typeof payload.id === "string") place(payload, date, slot, targetMealId); } catch { setMessage("That item cannot be moved here."); } } };
+      onDrop: (event: DragEvent<HTMLElement>) => { event.preventDefault(); event.stopPropagation(); setOver(null); try { const payload = JSON.parse(event.dataTransfer.getData(dragType)) as Payload; if (["planned", "recipe"].includes(payload.kind) && typeof payload.id === "string") place(payload, date, slot, targetMealId); } catch { setMessage("That item cannot be moved here."); } } };
   }
   function handle(payload: Payload, title: string) {
     return <button type="button" className="icon-button meal-drag-handle" title={`Move ${title}`} {...dragProps(payload)} onClick={() => { setPlacement(payload); setMessage(""); }}><GripVertical size={16} /></button>;
-  }
-  function recipeRow(payload: Payload, recipeId: string | undefined, title: string, detail?: string, remove?: () => void) {
-    const recipe = state.recipes.find(row => row.id === recipeId);
-    return <article className="guided-recipe-option" {...dragProps(payload)} key={`${payload.kind}:${payload.id}`}>
-      {handle(payload, title)}
-      <div className="guided-option-title"><button type="button" onClick={() => recipeId ? onOpenRecipe(recipeId) : setPlacement(payload)}>{title}</button>{detail && <small>{detail}</small>}</div>
-      {recipe?.mealImageUrl && <img src={recipe.mealImageUrl} alt="" loading="lazy" className="guided-recipe-thumb" />}
-      <button type="button" className="icon-button" title={`Schedule ${title}`} onClick={() => { setPlacement(payload); setMessage(""); }}><CalendarPlus size={16} /></button>
-      {remove && <button type="button" className="icon-button danger" title={`Remove ${title} from suggestions`} onClick={remove}><X size={15} /></button>}
-    </article>;
   }
   const selectedSource = placement ? sourceFor(placement) : null;
   return <div className={`guided-meal-workspace ${dragging ? "is-dragging" : ""}`}>
@@ -131,16 +120,15 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
           }} /></div>
         {state.useUpIngredients.some(value => value.trim()) && <div className="guided-food-matches" role="group" aria-label="Matching meals">
           <strong>Matching meals</strong>
-          {choices.length ? <div className="guided-combinations">{choices.map((choice, i) => {
-            const key = JSON.stringify(choice.keys), selected = key === choiceKey;
-            const titles = choice.recipeIds.map(id => state.recipes.find(r => r.id === id)!.title);
-            return <div key={key} className={selected ? "use-up-option selected" : "use-up-option"}>
-              <label title={titles.join(" + ")}><input type="checkbox" checked={selected} onChange={() => setChoiceKey(selected ? null : key)} />
-                <span><small>{i === 0 ? "Best match" : "Alternative"} · {choice.covered.join(", ")}</small>{titles.join(" + ")}</span></label>
-              <div className="use-up-option-actions">{choice.recipeIds.map((id, index) => <span key={id}>{handle({ kind: "recipe", id }, titles[index])}</span>)}
-                {choice.missing.length > 0 && <small>Still to use: {choice.missing.join(", ")}</small>}</div>
-            </div>;
-          })}</div> : <p>No matching dinners fit these dates and settings.</p>}
+          {choice ? <div className={selected ? "use-up-option selected" : "use-up-option"}>
+            <label><input type="checkbox" checked={selected} onChange={() => setChoiceKey(selected ? null : JSON.stringify(choice.keys))} />
+              <span>{choice.recipeIds.length === 1 ? "Use this dinner" : "Use these two dinners"} <small>Uses {choice.covered.length} of {choice.covered.length + choice.missing.length}: {choice.covered.join(", ")}</small></span></label>
+            <div className="use-up-recommendation">{choice.recipeIds.map(id => {
+              const title = state.recipes.find(r => r.id === id)!.title;
+              return <div key={id}>{handle({ kind: "recipe", id }, title)}<strong>{title}</strong></div>;
+            })}</div>
+            {choice.missing.length > 0 && <small>Still to use: {choice.missing.join(", ")}</small>}
+          </div> : <p>No matching dinners fit these dates and settings.</p>}
         </div>}
       </div>
       {!enabled && <p className="muted">Enable Dinner in Settings to auto-plan.</p>}
@@ -155,20 +143,14 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
       <div className="calendar-diner-key" aria-label="Diner colour key">{diners.map((diner, index) => <DinerBadge key={diner.id} diner={diner} index={index} code={codes[index]} legend />)}</div>
       {message && <span role="status">{message}</span>}
       <button className="text-button calendar-clear" type="button" disabled={!calendarCount} onClick={() => setConfirmClear(true)}><Trash2 size={14} />Clear all</button>
-      <details open={dragging ? true : undefined} {...dropProps(null)} className={`guided-unscheduled guided-tool-section ${over === "parked" ? "is-drop-target" : ""}`} aria-label="Meals to place">
-        <summary>Meals to place <span>{shop.unplannedMeals?.length ?? 0}</span></summary>
-        {!shop.unplannedMeals?.length && <p className="muted">No meals waiting</p>}
-        {shop.unplannedMeals?.map(meal => recipeRow({ kind: "parked", id: meal.id }, meal.recipeId, state.recipes.find(row => row.id === meal.recipeId)?.title ?? meal.manualTitle ?? "Dinner", undefined,
-          () => updateState(current => ({ ...current, guidedShop: { ...current.guidedShop!, unplannedMeals: current.guidedShop!.unplannedMeals?.filter(row => row.id !== meal.id),
-            excludedRecipeIds: [...new Set([...current.guidedShop!.excludedRecipeIds, ...(meal.recipeId ? [meal.recipeId] : [])])] } }))))}
-      </details></div>
+      </div>
       {confirmClear && <div className="shop-notice" role="group" aria-label="Confirm clearing meals">
         <strong>Clear {calendarCount} lunch and dinner {calendarCount === 1 ? "entry" : "entries"} from {dayLabel(shop.startDate)} to {dayLabel(shop.endDate)}?</strong>
-        <p>Diners, day notes, meals to place and meals outside these dates will stay.</p>
+        <p>Diners, day notes and meals outside these dates will stay.</p>
         <div className="button-row"><button type="button" className="text-button" onClick={() => setConfirmClear(false)}>Cancel</button>
           <button type="button" className="danger-button" onClick={clearCalendar}>Clear these meals</button></div>
       </div>}
-      <Fragment key={calendarVersion}>{children({ dropProps, suggestDinner: build, mealDragProps: meal => dragProps({ kind: "planned", id: meal.id }), moveControl: meal => handle({ kind: "planned", id: meal.id }, state.recipes.find(row => row.id === meal.recipeId)?.title ?? meal.manualTitle ?? "Meal"), parkMeal: meal => place({ kind: "planned", id: meal.id }, null) })}</Fragment>
+      <Fragment key={calendarVersion}>{children({ dropProps, suggestDinner: build, mealDragProps: meal => dragProps({ kind: "planned", id: meal.id }), moveControl: meal => handle({ kind: "planned", id: meal.id }, state.recipes.find(row => row.id === meal.recipeId)?.title ?? meal.manualTitle ?? "Meal") })}</Fragment>
     </div>
     {placement && selectedSource && <div className="modal-backdrop"><section className="modal-panel guided-place-dialog" role="dialog" aria-modal="true" aria-label="Choose meal slot" onKeyDown={event => { if (event.key === "Escape") setPlacement(null); }}>
       <div className="section-heading"><h2>Choose meal slot</h2><button autoFocus className="icon-button" type="button" title="Close day chooser" onClick={() => setPlacement(null)}><X size={18} /></button></div>
@@ -182,7 +164,6 @@ export function GuidedMealWorkspace({ state, updateState, preferenceScores, reac
           return <button type="button" disabled={Boolean(error)} title={error ?? undefined} key={`${date}:${slot}:${target?.id ?? ""}`} onClick={() => place(placement, date, slot, target?.id)}><strong>{dayLabel(date)}<br />{slot === "lunch" ? "Lunch" : "Dinner"}</strong><small>{error ?? title}</small></button>;
         });
       }))}</div>
-      <button className="text-button" type="button" onClick={() => place(placement, null)}>Keep in Meals to place</button>
     </section></div>}
   </div>;
 }

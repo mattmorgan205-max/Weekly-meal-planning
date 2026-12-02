@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, Copy, Settings, UserPlus, UserMinus, X } from "lucide-react";
+import { Copy, Settings, UserPlus, UserMinus, X } from "lucide-react";
 import { formatDateKey, type AppState, type DinnerAttendance } from "@/lib/domain";
 import { allDinersSelected, attendanceForSlot, attendancePortions, copyAttendanceToDates, dayNoteForDate, dinerIsSelected, setAttendance, shopDates, toggleAllDiners } from "@/lib/guided-shop";
 import { mealCalendarDays } from "@/lib/guided-planning";
@@ -27,7 +27,7 @@ export function DinerCalendar({ state, updateState, children }: {
   }
   const editAttendance = editing && attendanceForSlot(state, editing.date, editing.slot);
   return <section className="guided-diners-schedule" aria-label="Lunch and dinner attendance">
-    <div className="guided-tool-heading"><h3>Who is eating?</h3><button className="text-button" type="button" onClick={() => updateState(current => dates.reduce((next, date) => (["lunch", "dinner"] as const).reduce((result, slot) => setAttendance(result, date, { ...attendanceForSlot(result, date, slot), confirmed: true }, slot), next), current))}><Check size={15} />Confirm all</button></div>
+    <div className="guided-tool-heading"><h3>Who is eating?</h3></div>
     <div className="meal-calendar-scroll" tabIndex={0} aria-label="Diners calendar"><div className="meal-calendar-grid diner-calendar-grid">
       {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map(day => <div className="meal-calendar-weekday" key={day}>{day}</div>)}
       {mealCalendarDays(shop.startDate, shop.endDate).map(date => {
