@@ -5,10 +5,11 @@
   "WFWorkflowTypes": ["ActionExtension"],
   "WFWorkflowHasShortcutInputVariables": true,
   "WFWorkflowNoInputBehavior": {"Name":"WFWorkflowNoInputBehaviorContinue"},
-  "WFWorkflowInputContentItemClasses": ["WFURLContentItem", "WFSafariWebPageContentItem"],
+  "WFWorkflowInputContentItemClasses": ["WFURLContentItem"],
   "WFWorkflowActions": [
     {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":0,"WFCondition":100,"WFInput":{"Type":"Variable","Variable":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ExtensionInput"}}}}},
-    {"WFWorkflowActionIdentifier":"is.workflow.actions.detect.link","WFWorkflowActionParameters":{"WFInput":{"Value":{"Type":"ExtensionInput"},"WFSerializationType":"WFTextTokenAttachment"}}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.setvariable","WFWorkflowActionParameters":{
+      "WFVariableName":"Recipe URLs","WFInput":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ExtensionInput"}}}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":1}},
     {"WFWorkflowActionIdentifier":"com.apple.mobilesafari.TabEntity","WFWorkflowActionParameters":{"UUID":"26599011-1B45-4F85-9A5A-5DC87A75D209"}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.choosefromlist","WFWorkflowActionParameters":{
@@ -18,21 +19,18 @@
       "WFInput":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"1205F030-1D38-4999-9EA1-CEA096B926A5","OutputName":"Chosen Item"}},
       "GroupingIdentifier":"D6F19A17-6A97-473B-A985-99157CB94AA3","WFControlFlowMode":0}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.gettext","WFWorkflowActionParameters":{"WFTextActionText":{"WFSerializationType":"WFTextTokenString","Value":{"string":"\ufffc","attachmentsByRange":{"{0, 1}":{"Type":"Variable","VariableName":"Repeat Item","Aggrandizements":[{"Type":"WFPropertyVariableAggrandizement","PropertyName":"url","PropertyUserInfo":"url"}]}}}}}},
-    {"WFWorkflowActionIdentifier":"is.workflow.actions.repeat.each","WFWorkflowActionParameters":{"GroupingIdentifier":"D6F19A17-6A97-473B-A985-99157CB94AA3","WFControlFlowMode":2}},
-    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":2,"UUID":"E7165AF1-3C22-4D51-A59E-47E05E3A557A"}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.repeat.each","WFWorkflowActionParameters":{"GroupingIdentifier":"D6F19A17-6A97-473B-A985-99157CB94AA3","WFControlFlowMode":2,"UUID":"59D94997-8CB0-4724-B7E7-F41F1F85052C"}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.setvariable","WFWorkflowActionParameters":{
+      "WFVariableName":"Recipe URLs","WFInput":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"59D94997-8CB0-4724-B7E7-F41F1F85052C","OutputName":"Repeat Results"}}}},
+    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"D5B38B7B-752B-4A53-89F8-9D05CE670599","WFControlFlowMode":2}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.text.combine","WFWorkflowActionParameters":{
-      "text":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"E7165AF1-3C22-4D51-A59E-47E05E3A557A","OutputName":"If Result"}},
+      "text":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"Variable","VariableName":"Recipe URLs"}},
       "WFTextSeparator":"New Lines","UUID":"14C85723-D0FF-4F58-8A57-81F46B753772"}},
-    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{
-      "GroupingIdentifier":"68F24B24-6376-443B-A345-52FCF0523882","WFControlFlowMode":0,"WFCondition":100,
-      "WFInput":{"Type":"Variable","Variable":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"14C85723-D0FF-4F58-8A57-81F46B753772","OutputName":"Combined Text"}}}}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.urlencode","WFWorkflowActionParameters":{
       "WFInput":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"14C85723-D0FF-4F58-8A57-81F46B753772","OutputName":"Combined Text"}},
       "WFEncodeMode":"Encode","UUID":"CE1D0D57-11E0-41EF-A56D-A5B400D36D5C"}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.url","WFWorkflowActionParameters":{"UUID":"0EE88B3F-F027-4C45-A435-AB70492EFEA5","WFURLActionURL":{"WFSerializationType":"WFTextTokenString","Value":{"string":"https://weekly-meal-planning-alpha.vercel.app/#share=\ufffc","attachmentsByRange":{"{53, 1}":{"Type":"ActionOutput","OutputUUID":"CE1D0D57-11E0-41EF-A56D-A5B400D36D5C","OutputName":"URL Encoded Text"}}}}}},
     {"WFWorkflowActionIdentifier":"is.workflow.actions.openurl","WFWorkflowActionParameters":{
-      "WFInput":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"0EE88B3F-F027-4C45-A435-AB70492EFEA5","OutputName":"URL"}}}},
-    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"68F24B24-6376-443B-A345-52FCF0523882","WFControlFlowMode":1}},
-    {"WFWorkflowActionIdentifier":"is.workflow.actions.conditional","WFWorkflowActionParameters":{"GroupingIdentifier":"68F24B24-6376-443B-A345-52FCF0523882","WFControlFlowMode":2}}
+      "WFInput":{"WFSerializationType":"WFTextTokenAttachment","Value":{"Type":"ActionOutput","OutputUUID":"0EE88B3F-F027-4C45-A435-AB70492EFEA5","OutputName":"URL"}}}}
   ]
 }

@@ -4,7 +4,7 @@ These optional senders open the live Weekwise site with the selected URLs in a f
 
 The Safari shortcut accepts share-sheet input. When run without input, it finds Safari tabs, asks which to send, and uses only those tabs' URLs. The Chromium popup requests highlighted tabs in the current window only. Its tabs permission is needed for their URLs; it has no host permissions or background script.
 
-If no link is available after selection, the shortcut finishes without opening Weekwise. An older download may show an **Unknown Action** under the final **Otherwise**. Replace that copy with the current download, or delete just the Unknown Action in the shortcut editor and leave that branch empty.
+The share sheet supplies page addresses, not Safari page documents. Both the share-sheet path and the tab picker put the addresses in the same named variable before opening Weekwise. Unless the user cancels, even an empty handoff opens the inbox so the user can see that no links were received. If an older copy silently stays on the recipe, replace it rather than editing the last action.
 
 The app also accepts the installed PWA's GET share target. All senders feed the same Add recipe inbox. Signed-in editors share a household queue; signed-out users have a browser-only queue. Recipe edits in progress use Weekwise's existing device-local saved drafts. Links are removed from the queue when a reviewed recipe is saved or someone explicitly removes the link.
 
