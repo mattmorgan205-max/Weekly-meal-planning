@@ -3340,7 +3340,7 @@ export default function Home() {
         {activeView === "add" && (
           <>
           {returnFromSnackRecipe && <button className="icon-text-button" type="button" onClick={() => setActiveView("guided")}><ChevronLeft size={16} />Return to snacks and extras</button>}
-          <RecipeInboxPanel urls={Object.keys(inbox)} incoming={incomingLinks} destination={cloudUser ? state.settings.householdName : "this browser only"}
+          <RecipeInboxPanel key={draftScope} pairingHousehold={cloudUser && multiHouseholdReady && inboxReady && activeHouseholdId || undefined} urls={Object.keys(inbox)} incoming={incomingLinks} destination={cloudUser ? state.settings.householdName : "this browser only"}
             onSignIn={supabaseConfigured && accountChecked && !cloudUser ? () => { setSettingsGroup("Household"); setActiveView("settings"); } : undefined}
             writable={inboxReady} readOnly={inboxReadOnly} inLibrary={savedLinks} message={inboxMessage} busy={Boolean(importStatus)}
             batch={batch && batchUrl ? { current: batch.index + 1, total: batch.urls.length, url: batchUrl } : null}

@@ -2,6 +2,7 @@
 // module; no database URL or production credentials are used.
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 const { PGlite } = await import(process.env.PGLITE_MODULE || "@electric-sql/pglite");
 const db = new PGlite();
 const household = "10000000-0000-0000-0000-000000000001";
@@ -66,5 +67,29 @@ try {
   assert.equal((await db.query("select * from public.shared_recipe_catalog")).rows.length, 0); checks++;
   assert.equal((await rpc(0, state, true, owner)).applied, true); checks++;
   await login(editor); await assert.rejects(rpc(null, null, true, owner), /access denied/); checks++;
+  await db.exec("reset role");
+  const shortcutMigration = readFileSync(new URL("../supabase/shortcut-inbox.sql", import.meta.url), "utf8");
+  await db.exec(shortcutMigration); await db.exec(shortcutMigration);
+  const secret = "a".repeat(64), url = "https://recipe.example/soup";
+  const hash = createHash("sha256").update(secret).digest("hex");
+  const pair = value => db.query("select public.set_shortcut_inbox_key($1,$2)", [household, value]);
+  const send = (key, links) => db.query("select public.receive_shortcut_links($1,$2) as added", [key, links]);
+  await login(viewer); await assert.rejects(pair(hash), /Not an editor/); checks++;
+  await login(editor); await pair(hash);
+  const before = await rpc();
+  await login("", "anon");
+  await assert.rejects(pair(hash), /permission denied/); checks++;
+  await assert.rejects(send("b".repeat(64), [url]), /Pair shortcut/); checks++;
+  await assert.rejects(send(secret, [url, "https://private.local/test"]), /Invalid links/); checks++;
+  assert.equal((await send(secret, [url, url])).rows[0].added, 1); checks++;
+  assert.equal((await send(secret, [url])).rows[0].added, 0); checks++;
+  await login(editor);
+  assert.deepEqual(await rpc(), { state: { ...before.state, recipeInbox: { [url]: true } }, version: before.version + 1, applied: false }); checks++;
+  assert.equal((await rpc(before.version, before.state)).applied, false); checks++;
+  await db.exec(`reset role; update public.household_members set role='viewer' where user_id='${editor}'`);
+  await login("", "anon"); await assert.rejects(send(secret, [url]), /Pair shortcut/); checks++;
+  await db.exec(`reset role; update public.household_members set role='editor' where user_id='${editor}'`);
+  await login(editor); await pair(null);
+  await login("", "anon"); await assert.rejects(send(secret, [url]), /Pair shortcut/); checks++;
   console.log(`Passed ${checks} PostgreSQL migration, CAS, catalogue and permission checks.`);
 } finally { await db.close(); }

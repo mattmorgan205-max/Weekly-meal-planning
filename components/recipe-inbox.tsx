@@ -3,10 +3,42 @@
 import { useState } from "react";
 import { ArrowRight, Download, Inbox, Link as LinkIcon, Pause, SkipForward, Trash2 } from "lucide-react";
 import type { sharedLinks } from "@/lib/recipe-inbox";
+import { getSupabaseClient } from "@/lib/supabase-client";
 
-export function RecipeInboxPanel({ urls, incoming, destination, writable, readOnly, inLibrary, batch, busy, message, onCollect, onDismiss, onReview, onRemove, onPause, onSkip, onSignIn }: {
+function ShortcutPairing({ householdId }: { householdId: string }) {
+  const [key, setKey] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function configure(revoke: boolean) {
+    setBusy(true); setMessage(""); setKey("");
+    try {
+      const client = getSupabaseClient();
+      if (!client) throw new Error();
+      const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      const secret = revoke ? "" : hex(crypto.getRandomValues(new Uint8Array(32)));
+      const hash = revoke ? null : hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret))));
+      const { error } = await client.rpc("set_shortcut_inbox_key", { target: householdId, key_hash: hash });
+      if (error) throw error;
+      setKey(secret); setMessage(revoke ? "Shortcut key revoked." : "Enter this private key when installing the shortcut.");
+    } catch { setMessage("Could not update the key. Check your connection and that shortcut sharing is enabled for this household."); }
+    finally { setBusy(false); }
+  }
+  return <div>
+    <div className="button-row">
+      <button type="button" className="text-button compact-button" disabled={busy} onClick={() => configure(false)}>Create or replace my shortcut key</button>
+      <button type="button" className="text-button compact-button" disabled={busy} onClick={() => configure(true)}>Revoke my key</button>
+    </div>
+    {key && <label>Shortcut key<input readOnly value={key} onFocus={e => e.currentTarget.select()} /></label>}
+    {key && <button type="button" className="text-button compact-button" onClick={async () => {
+      try { await navigator.clipboard.writeText(key); setMessage("Key copied."); } catch { setMessage("Select and copy the key above."); }
+    }}>Copy key</button>}
+    <small role="status">{message}</small>
+  </div>;
+}
+
+export function RecipeInboxPanel({ urls, incoming, destination, writable, readOnly, pairingHousehold, inLibrary, batch, busy, message, onCollect, onDismiss, onReview, onRemove, onPause, onSkip, onSignIn }: {
   urls: string[]; incoming: ReturnType<typeof sharedLinks> | null; destination: string; writable: boolean;
-  readOnly: boolean; inLibrary: Set<string>; batch: {current: number; total: number; url: string} | null;
+  readOnly: boolean; pairingHousehold?: string; inLibrary: Set<string>; batch: {current: number; total: number; url: string} | null;
   busy: boolean; message: string; onCollect: (urls: string[]) => void; onDismiss: () => void;
   onReview: (urls: string[]) => void; onRemove: (url: string) => void; onPause: () => void; onSkip: () => void; onSignIn?: () => void;
 }) {
@@ -18,7 +50,9 @@ export function RecipeInboxPanel({ urls, incoming, destination, writable, readOn
       {urls.length > 0 && !batch && <button type="button" className="text-button compact-button" aria-expanded={showLinks} onClick={() => setShowLinks(!showLinks)}>{showLinks ? "Hide links" : "Show links"}</button>}
       <details className="inbox-setup"><summary>Set up sharing</summary>
         <dl>
-          <dt>iPhone, iPad or Mac Safari</dt><dd><a href="/Send%20to%20Weekwise.shortcut" download><Download size={14}/> Install the Weekwise shortcut</a>. Open the download in Shortcuts and choose Add Shortcut. For one page, choose Share → Send to Weekwise. For several open Safari tabs, run Send to Weekwise from the Shortcuts app and select the tabs together.</dd>
+          <dt>iPhone, iPad or Mac Safari</dt><dd>
+            {pairingHousehold ? <><p>To save without leaving Safari, create a key for {destination}. Replacing it disconnects your previous shortcut for this household.</p><ShortcutPairing key={pairingHousehold} householdId={pairingHousehold}/></> : <p>Sign in as a household editor to save without leaving Safari. Opening Weekwise does not need a key.</p>}
+            <a href="/Send%20to%20Weekwise.shortcut?v=4" download><Download size={14}/> Install the Weekwise shortcut</a>. Replace any older copy. Paste the key during setup, or leave it blank to open Weekwise only. Share a recipe from Safari, or run the shortcut from its tile to choose several tabs.</dd>
           <dt>Android Chrome</dt><dd>Install Weekwise from Chrome's menu. From a recipe page choose Share → Weekwise. You can share more pages before reviewing.</dd>
           <dt>Desktop Chrome or Edge</dt><dd><a href="/weekwise-recipe-sender.zip" download><Download size={14}/> Download the recipe tab sender</a>. Unzip it, open your browser's Extensions page, turn on Developer mode and choose Load unpacked. Select the unzipped folder. Ctrl-click tabs (Command-click on Mac), then open the sender and choose Open Weekwise inbox.</dd>
         </dl>
