@@ -37,6 +37,7 @@ export type Ingredient = {
   confidence?: "high" | "medium" | "low";
   needsReview?: boolean;
   role?: IngredientRole;
+  choiceGroup?: string;
   shoppingIncluded?: boolean;
   reviewed?: boolean;
   measurementSystem?: "metric" | "uk" | "us";
@@ -89,6 +90,7 @@ export type PlannedMeal = {
   producesLeftovers?: boolean;
   leftoverTargetDate?: string;
   selectedIngredientIds?: string[];
+  shoppingInclusions?: Record<string, boolean>;
   extraSideIngredients?: Ingredient[];
   sidePortions?: number;
   portionSource?: "diners" | "manual";
@@ -810,6 +812,10 @@ export function labelMealSlot(slot: MealSlot) {
   return slotLabels[slot];
 }
 
+export function labelRecipeMealType(slot: MealSlot) {
+  return slot === "snack" ? "Other" : slotLabels[slot];
+}
+
 export function normalizeMealTypes(mealTypes?: MealSlot[], fallback: MealSlot = "dinner") {
   const normalized = (mealTypes ?? []).filter((slot): slot is MealSlot => mealSlotSet.has(slot));
   const unique = normalized.filter((slot, index, slots) => slots.indexOf(slot) === index);
@@ -1099,7 +1105,7 @@ export function draftFromOcrText(text: string, fileName = "Recipe book import") 
     tags: Array.from(new Set([...draft.tags, "photo import"])),
     rawText: cleanedText,
     sourceText: text,
-    ingredients: draft.ingredients.map(ingredient => ({ ...ingredient, needsReview: true, confidence: "medium" as const })),
+    ingredients: draft.ingredients,
     warnings: Array.from(new Set([...warnings, "Nothing has been saved to the recipe library yet."]))
   };
 }
@@ -1126,7 +1132,7 @@ export function inferRecipeMealTypes(recipe: Pick<Recipe, "title" | "tags" | "in
     inferred.push("lunch");
   }
 
-  if (/\b(snack|snacks|bites|dip|muffin|cookies|cookie|bar|bars)\b/.test(text)) {
+  if (/\b(snack|snacks|bites|dip|muffin|cookies|cookie|bar|bars)\b/.test(text) || /\b(starters?|appeti[sz]ers?|desserts?|puddings?|smoothies?)\b/i.test(recipe.title)) {
     inferred.push("snack");
   }
 
@@ -1277,6 +1283,56 @@ export function parseIngredientLine(line: string, options: { strict?: boolean } 
   };
 }
 
+const sideHeading = /^(?:to serve|serve with|for serving|(?:(?:for the |optional )?side(?:s| dishes?)?))\s*:?$/i;
+const sideSuffix = /(?:[,;]\s*|\s+)\(?(?:to serve|for serving|optional side|as (?:an optional |a )?side)\)?\.?$/i;
+const sideFood = /\b(?:rice|naan|flatbreads?|parathas?|noodles|salad|pitta|pita|couscous|quinoa|potatoes|bread|broccoli|peas|pasta)\b/i;
+const alternativeFood = /\b(?:tofu|tempeh|halloumi|paneer|turkey|lamb|chickpeas|aubergine|cauliflower|tahini|syrup|pesto|margarine|maple|raspberries|strawberries|cream|nuts|almonds|walnuts)\b/i;
+const looksLikeFood = (s: string) => ingredientValidationFoodWords.test(s) || sideFood.test(s) || alternativeFood.test(s);
+
+export function parseRecipeIngredients(lines: string[], method: string[], strict = false, trusted = false) {
+  const ingredients: Ingredient[] = [];
+  let sides = false, skipped = 0;
+  function append(raw: string, side: boolean, fromMethod = false) {
+    const clean = raw.replace(/^[-*•]\s*/, "").replace(/^(?:to serve:\s*|serve with\s*:?\s*)/i, "")
+      .replace(sideSuffix, "").trim();
+    // Preparation alternatives (e.g. "chopped or grated") are not products.
+    // Split only short, recognisable food phrases, keeping the source line intact.
+    const expanded = clean.replace(/\bchicken (breasts?) or (thighs?)\b/i, "chicken $1 or chicken $2")
+      .replace(/\b(beef|lamb|pork|turkey) or (beef|lamb|pork|turkey) mince\b/i, "$1 mince or $2 mince")
+      .replace(/\b(olive|neutral|vegetable|sunflower) or (olive|neutral|vegetable|sunflower) oil\b/i, "$1 oil or $2 oil")
+      .replace(/\b(red|green) or (red|green) pesto\b/i, "$1 pesto or $2 pesto");
+    const parts = expanded.split(/\s+or\s+/i);
+    const simple = parts.length > 1 && parts.every(p => looksLikeFood(p.split(",")[0]) && !/[;()]/.test(p) && p.split(/\s+/).length <= 10);
+    const items = (simple ? parts : [clean]).map(part => parseIngredientLine(part, { strict }));
+    const group = simple ? items.map(row => row.name.split(",")[0].trim()).join(" / ") : undefined;
+    items.forEach((row, index) => {
+      const listed = fromMethod && ingredients.find(i => i.canonicalName === row.canonicalName);
+      if (listed) {
+        if (group && listed.role === "side" && !listed.choiceGroup) listed.choiceGroup = group;
+        return;
+      }
+      if (index && row.quantity === undefined && items[0].quantity !== undefined && !items[0].packSize) {
+        row.quantity = items[0].quantity; row.unit = items[0].unit;
+        row.confidence = items[0].confidence; row.needsReview = items[0].needsReview;
+      }
+      ingredients.push({ ...row, role: side ? "side" : simple ? "optional" : row.role, choiceGroup: group, originalLine: raw });
+    });
+  }
+  for (const line of lines) {
+    if (sideHeading.test(line)) { sides = true; continue; }
+    if (/^(?:ingredients|main|storecupboard|for (?:the )?[\w -]+):?$/i.test(line)) { sides = false; continue; }
+    const side = sides || /^(?:serve with\b|to serve:)/i.test(line) || sideSuffix.test(line);
+    if (!trusted && !isLikelyIngredientLine(line, strict) && !(side && looksLikeFood(line))) { skipped++; continue; }
+    append(line, side);
+  }
+  // Only add simple named accompaniments, never the rest of a method sentence.
+  for (const step of method) {
+    const m = step.match(/(?:^|[.!?]\s+)serve with\s+([^.!?;]+)[.!?]?$/i);
+    if (m && m[1].split(/\s+or\s+/i).every(s => /^(?:(?:plain|white|brown|fluffy|steamed|warm|cooked|basmati|green|crusty|new)\s+){0,3}(?:rice|naan|flatbreads?|parathas?|noodles|salad|pitta|couscous|quinoa|potatoes|bread|broccoli|peas|pasta)$/i.test(s))) append(m[1], true, true);
+  }
+  return { ingredients, skipped };
+}
+
 export function parseRecipeText(text: string, importedFrom: ImportDraft["importedFrom"], sourceUrl?: string): ImportDraft {
   const lines = text
     .split(/\r?\n/)
@@ -1290,20 +1346,24 @@ export function parseRecipeText(text: string, importedFrom: ImportDraft["importe
   const servings = servingsMatch ? Number(servingsMatch[1]) : 4;
   const ingredientStart = lowerLines.findIndex((line) => /^ingredients:?$/.test(line));
   const methodStart = lowerLines.findIndex((line) => /^(method|directions|instructions):?$/.test(line));
+  let inSides = false;
   const ingredientLines =
     ingredientStart >= 0
       ? lines.slice(ingredientStart + 1, methodStart > ingredientStart ? methodStart : undefined)
-      : lines.filter((line) => /^[-*•]?\s*(\d|[¼½¾⅓⅔⅛⅜⅝⅞])/.test(line)).slice(0, 18);
+      : lines.slice(/^[-*•]?\s*[\d¼½¾⅓⅔⅛⅜⅝⅞]/.test(title) ? 0 : lines.indexOf(title) + 1, methodStart >= 0 ? methodStart : undefined)
+          .filter(line => {
+            if (sideHeading.test(line)) { inSides = true; return true; }
+            if (/^(?:main|storecupboard|for (?:the )?[\w -]+):?$/i.test(line)) { inSides = false; return true; }
+            return !/^\d+[.)]\s/.test(line) && (/^(?:[-*•]?\s*[\d¼½¾⅓⅔⅛⅜⅝⅞]|to serve:|serve with\b)/i.test(line)
+              || ((inSides || sideSuffix.test(line) || /\sor\s/i.test(line)) && looksLikeFood(line)));
+          });
   const methodLines =
     methodStart >= 0
       ? lines.slice(methodStart + 1)
       : lines.filter((line) => /^\d+[.)]\s+/.test(line)).map((line) => line.replace(/^\d+[.)]\s+/, ""));
-  const ingredients = ingredientLines
-    .filter((line) => isLikelyIngredientLine(line, importedFrom === "url"))
-    .map((line) => parseIngredientLine(line, { strict: importedFrom === "url" }))
-    .filter((ingredient) => ingredient.name.length > 1);
+  const { ingredients, skipped } = parseRecipeIngredients(ingredientLines, methodLines, importedFrom === "url");
   const warnings: string[] = [];
-  if (ingredientLines.length > ingredients.length) warnings.push(`${ingredientLines.length - ingredients.length} source lines were not recognised as ingredients. Check the original source.`);
+  if (skipped) warnings.push(`${skipped} source lines were not recognised as ingredients. Check the original source.`);
 
   if (!servingsMatch) warnings.push("Servings were not found, so the draft defaults to 4.");
   if (ingredients.length === 0) warnings.push("No clear ingredient list was detected. Add ingredients before saving.");
@@ -1414,12 +1474,33 @@ export function recipeToDraft(recipe: Recipe): ImportDraft {
 
 export type PlannedRecipePortions = Pick<PlannedMeal, "peopleCount" | "selectedIngredientIds" | "extraSideIngredients" | "notes">;
 
+export function ingredientChoiceGroups(ingredients: Ingredient[]) {
+  const groups = new Map<string, Ingredient[]>();
+  for (const row of ingredients) if (row.role === "optional") {
+    const key = row.choiceGroup || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(row);
+  }
+  return Array.from(groups, ([key, options]) => ({ key, options }));
+}
+
+// Explicit alternatives need one ingredient even before a user opens the
+// planner. Legacy optional extras without a group remain opt-in.
+export function plannedChoiceIds(ingredients: Ingredient[], ids: string[] = []) {
+  return ingredientChoiceGroups(ingredients).flatMap(({ key, options }) => {
+    const picked = options.find(row => ids.includes(row.id)) ?? (key ? options[0] : undefined);
+    return picked ? [picked.id] : [];
+  });
+}
+
 // Sides are stored in quantities for the meal, not for the base recipe.
 function forEachPlannedIngredient(recipe: Recipe, meal: PlannedRecipePortions, add: (ingredient: Ingredient, factor: number, side?: boolean) => void) {
   if (meal.peopleCount <= 0) return;
   const factor = meal.peopleCount / Math.max(1, recipe.servings);
+  const choices = plannedChoiceIds(recipe.ingredients, meal.selectedIngredientIds);
   for (const ingredient of recipe.ingredients) {
-    if ((ingredient.role ?? "required") === "required" || meal.selectedIngredientIds?.includes(ingredient.id)) add(ingredient, factor);
+    const included = ingredient.role === "optional" && ingredient.choiceGroup ? choices.includes(ingredient.id) : meal.selectedIngredientIds?.includes(ingredient.id);
+    if ((ingredient.role ?? "required") === "required" || included) add(ingredient, factor);
   }
   for (const side of meal.extraSideIngredients ?? []) if (side.name.trim()) add(side, 1, true);
 }
@@ -1548,7 +1629,7 @@ export function generateShoppingList(
 
 
     function addIngredientToBuckets(ingredient: Ingredient, ingredientFactor: number, side = false) {
-      if (!ingredientIncludedInShopping(ingredient, settings.excludedShoppingIngredients)) return;
+      if (!(meal.shoppingInclusions?.[ingredient.id] ?? ingredientIncludedInShopping(ingredient, settings.excludedShoppingIngredients))) return;
       const sourceKey = JSON.stringify([side ? "side" : "recipe", side ? meal.id : plannedRecipe.id, ingredient.id]);
       const original = JSON.stringify([ingredient.name, ingredient.canonicalName, ingredient.quantity, ingredient.unit, ingredient.packSize, ingredient.packUnit, ingredient.weightBasis]);
       const saved = settings.shoppingCorrections?.[sourceKey];

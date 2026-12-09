@@ -73,6 +73,7 @@ import {
   inferRecipeMealTypes,
   itemsForAsdaHelper,
   labelMealSlot,
+  labelRecipeMealType,
   mealSlots,
   normalizeIngredientAliasKey,
   normalizeMealTypes,
@@ -80,6 +81,7 @@ import {
   normalizeUnit,
   parseIngredientLine,
   parseRecipeText,
+  plannedChoiceIds,
   parseTags,
   recordCompletedShoppingList,
   recipeToDraft,
@@ -134,6 +136,7 @@ import { addRecipeTags, cleanRecipeTags, customRecipeTags, displayRecipeTags, pr
 import { emptyRecipeFilters, hasRecipeFilters, matchesRecipeFilters, type RecipeFilters } from "@/lib/recipe-filters";
 import { GuidedShopView, ShopDatesEditor, ShopReviewActions, SupplyCheckList, HouseholdDinersEditor } from "@/components/guided-shop";
 import { SnackSelections } from "@/components/snack-selections";
+import { MealIngredientChoices } from "@/components/meal-ingredient-choices";
 import { addLeftoverMeal } from "@/lib/guided-planning";
 import { assignSnackGroup, defaultSnackGroups, snackColumn } from "@/lib/snacks";
 import { BatchRecipeGroups } from "@/components/batch-recipe-groups";
@@ -332,9 +335,6 @@ function hydratePlannedMeal(
     ? meal.selectedIngredientIds.filter((id): id is string => typeof id === "string")
     : [];
   const selectedIdSet = new Set(selectedIngredientIds);
-  const selectedOptionalId = recipe?.ingredients.find(
-    (ingredient) => ingredient.role === "optional" && selectedIdSet.has(ingredient.id)
-  )?.id;
   const migratedRecipeSides = (recipe?.ingredients ?? [])
     .filter((ingredient) => ingredient.role === "side" && selectedIdSet.has(ingredient.id))
     .map((ingredient) => ({
@@ -362,7 +362,7 @@ function hydratePlannedMeal(
     ...meal,
     peopleCount,
     manualTitle: meal.manualTitle?.trim() || undefined,
-    selectedIngredientIds: recipe ? (selectedOptionalId ? [selectedOptionalId] : []) : selectedIngredientIds,
+    selectedIngredientIds: recipe ? plannedChoiceIds(recipe.ingredients, selectedIngredientIds) : selectedIngredientIds,
     extraSideIngredients: [
       ...storedSides,
       ...migratedRecipeSides.filter((ingredient) => !storedSideIds.has(ingredient.id))
@@ -3529,17 +3529,16 @@ function MobileMealCard({
   const title = recipe?.title ?? meal.manualTitle ?? "Planned meal";
   const optionalIngredients = recipe?.ingredients.filter((ingredient) => ingredient.role === "optional") ?? [];
   const recipeSideSuggestions = recipe?.ingredients.filter((ingredient) => ingredient.role === "side") ?? [];
-  const selectedOptionalId = optionalIngredients.find((ingredient) => meal.selectedIngredientIds?.includes(ingredient.id))?.id ?? "";
   const plannedSides = meal.extraSideIngredients ?? [];
   const plannedSideNames = new Set(
     plannedSides.map((ingredient) => canonicalizeIngredientName(ingredient.name, ingredientAliases).canonicalName)
   );
   const availableRecipeSideSuggestions = recipeSideSuggestions.filter(
-    (ingredient) => !plannedSideNames.has(canonicalizeIngredientName(ingredient.name, ingredientAliases).canonicalName)
+    (ingredient) => !plannedSideNames.has(canonicalizeIngredientName(ingredient.name, ingredientAliases).canonicalName) && (!ingredient.choiceGroup || !plannedSides.some(side => side.choiceGroup === ingredient.choiceGroup))
   );
   const selectedOptionNames = recipe
     ? recipe.ingredients
-        .filter((ingredient) => ingredient.role === "optional" && meal.selectedIngredientIds?.includes(ingredient.id))
+        .filter((ingredient) => ingredient.role === "optional" && plannedChoiceIds(recipe.ingredients, meal.selectedIngredientIds).includes(ingredient.id))
         .map((ingredient) => ingredient.name)
     : [];
   const additions = [...selectedOptionNames, ...plannedSides.map((ingredient) => ingredient.name).filter(Boolean)];
@@ -3575,8 +3574,8 @@ function MobileMealCard({
           ...(source ?? {}),
           id: createId("planned_side"),
           name,
-          quantity: typeof source?.quantity === "number" ? source.quantity * factor : 1,
-          unit: source?.unit || "item",
+          quantity: typeof source?.quantity === "number" ? source.quantity * factor : source ? undefined : 1,
+          unit: source?.unit ?? "item",
           role: "side",
           category: source?.category ?? inferCategory(name),
           canonicalName: canonicalizeIngredientName(name, ingredientAliases).canonicalName,
@@ -3630,23 +3629,7 @@ function MobileMealCard({
 
       {expanded ? (
         <div className="mobile-meal-editor">
-          {optionalIngredients.length > 0 ? (
-            <label>
-              Meal choice
-              <select
-                aria-label={`Ingredient choice for ${title}`}
-                value={selectedOptionalId}
-                onChange={(event) =>
-                  onUpdateMeal(meal.id, { selectedIngredientIds: event.target.value ? [event.target.value] : [] })
-                }
-              >
-                <option value="">Choose when cooking</option>
-                {optionalIngredients.map((ingredient) => (
-                  <option value={ingredient.id} key={ingredient.id}>{ingredient.name}</option>
-                ))}
-              </select>
-            </label>
-          ) : null}
+          <MealIngredientChoices ingredients={optionalIngredients} ids={meal.selectedIngredientIds} title={title} onChange={selectedIngredientIds => onUpdateMeal(meal.id, { selectedIngredientIds })} />
 
           {recipe ? (
             <div className="mobile-side-editor">
@@ -4568,19 +4551,16 @@ function PlannerView({
                         if (!title) return null;
                         const optionalIngredients = recipe?.ingredients.filter((ingredient) => ingredient.role === "optional") ?? [];
                         const recipeSideSuggestions = recipe?.ingredients.filter((ingredient) => ingredient.role === "side") ?? [];
-                        const selectedOptionalId = optionalIngredients.find((ingredient) =>
-                          meal.selectedIngredientIds?.includes(ingredient.id)
-                        )?.id ?? "";
                         const plannedSides = meal.extraSideIngredients ?? [];
                         const plannedSideNames = new Set(
                           plannedSides.map((ingredient) => canonicalizeIngredientName(ingredient.name, ingredientAliases).canonicalName)
                         );
                         const availableRecipeSideSuggestions = recipeSideSuggestions.filter(
-                          (ingredient) => !plannedSideNames.has(canonicalizeIngredientName(ingredient.name, ingredientAliases).canonicalName)
+                          (ingredient) => !plannedSideNames.has(canonicalizeIngredientName(ingredient.name, ingredientAliases).canonicalName) && (!ingredient.choiceGroup || !plannedSides.some(side => side.choiceGroup === ingredient.choiceGroup))
                         );
                         const selectedOptionNames = recipe
                           ? recipe.ingredients
-                              .filter((ingredient) => ingredient.role === "optional" && meal.selectedIngredientIds?.includes(ingredient.id))
+                              .filter((ingredient) => ingredient.role === "optional" && plannedChoiceIds(recipe.ingredients, meal.selectedIngredientIds).includes(ingredient.id))
                               .map((ingredient) => ingredient.name)
                           : [];
                         const extraSideNames = plannedSides.map((ingredient) => ingredient.name).filter(Boolean);
@@ -4614,8 +4594,8 @@ function PlannerView({
                               id: createId("planned_side"),
                               name,
                               quantity:
-                                typeof source?.quantity === "number" ? source.quantity * factor : 1,
-                              unit: source?.unit || "item",
+                                typeof source?.quantity === "number" ? source.quantity * factor : source ? undefined : 1,
+                              unit: source?.unit ?? "item",
                               role: "side",
                               category: source?.category ?? inferCategory(name),
                               canonicalName: canonicalizeIngredientName(name, ingredientAliases).canonicalName,
@@ -4652,27 +4632,7 @@ function PlannerView({
                             )}
                             {recipe ? (
                               <div className="meal-card-controls">
-                                {optionalIngredients.length > 0 ? (
-                                  <label className="meal-choice-control">
-                                    <span>Meal choice</span>
-                                    <select
-                                      aria-label={`Ingredient choice for ${title}`}
-                                      value={selectedOptionalId}
-                                      onChange={(event) =>
-                                        onUpdateMeal(meal.id, {
-                                          selectedIngredientIds: event.target.value ? [event.target.value] : []
-                                        })
-                                      }
-                                    >
-                                      <option value="">Choose when cooking</option>
-                                      {optionalIngredients.map((ingredient) => (
-                                        <option value={ingredient.id} key={ingredient.id}>
-                                          {ingredient.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </label>
-                                ) : null}
+                                <MealIngredientChoices ingredients={optionalIngredients} ids={meal.selectedIngredientIds} title={title} onChange={selectedIngredientIds => onUpdateMeal(meal.id, { selectedIngredientIds })} />
 
                                 <div className="meal-side-editor">
                                   <div className="meal-side-heading">
@@ -4913,7 +4873,7 @@ function RecipeLibrary({
             type="button"
             onClick={() => setRecipeGroupFilter(slot)}
           >
-            {labelMealSlot(slot)}
+            {labelRecipeMealType(slot)}
           </button>
         ))}
       </div>
@@ -5003,7 +4963,7 @@ function RecipeLibrary({
                   <Heart size={18} fill={recipe.favorite ? "currentColor" : "none"} />
                 </button>
               </div>
-              <p>{recipe.mealTypes.map(labelMealSlot).join(", ")} · {recipe.ingredients.length} ingredients · serves {recipe.servings}</p>
+              <p>{recipe.mealTypes.map(labelRecipeMealType).join(", ")} · {recipe.ingredients.length} ingredients · serves {recipe.servings}</p>
               <div className="tag-row">
                 <span className={recipe.visibility !== "global" ? "household-only-tag" : undefined}>{recipe.visibility === "global" ? "all households" : "this household"}</span>
                 {displayRecipeTags(recipe).slice(0, 4).map((tag) => (
@@ -5067,7 +5027,7 @@ function MealPickerModal({
     : frequentRecipes.length > 0
       ? groupedRecipes.filter((recipe) => !frequentRecipes.some((frequent) => frequent.id === recipe.id)).slice(0, 10)
       : groupedRecipes.slice(0, 10);
-  const selectedGroupLabel = selectedGroup === "all" ? "All meals" : labelMealSlot(selectedGroup);
+  const selectedGroupLabel = selectedGroup === "all" ? "All meals" : labelRecipeMealType(selectedGroup);
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -5097,7 +5057,7 @@ function MealPickerModal({
               type="button"
               onClick={() => setSelectedGroup(slot)}
             >
-              {labelMealSlot(slot)}
+              {labelRecipeMealType(slot)}
             </button>
           ))}
           <button className={classNames(selectedGroup === "all" && "active")} type="button" onClick={() => setSelectedGroup("all")}>
@@ -5169,7 +5129,7 @@ function RecipePickerButton({
       <span>
         <strong>{recipe.title}</strong>
         <small>
-          {recipe.mealTypes.map(labelMealSlot).join(" · ")}
+          {recipe.mealTypes.map(labelRecipeMealType).join(" · ")}
           {displayRecipeTags(recipe).slice(0, 2).length ? ` · ${displayRecipeTags(recipe).slice(0, 2).join(" · ")}` : ""}
           {(recipeFrequencies[recipe.id] ?? 0) > 0 ? ` · chosen ${recipeFrequencies[recipe.id]}x` : ""}
         </small>
@@ -5240,7 +5200,7 @@ function RecipeDetailModal({
             <Users size={16} />
             {portions ? `${portions.peopleCount} planned portion${portions.peopleCount === 1 ? "" : "s"}` : `Serves ${recipe.servings}`}
           </span>
-          <span>{recipe.mealTypes.map(labelMealSlot).join(", ")}</span>
+          <span>{recipe.mealTypes.map(labelRecipeMealType).join(", ")}</span>
           <span>
             <Clock size={16} />
             {totalMinutes ? `${totalMinutes} mins total` : "Time not set"}
@@ -5658,7 +5618,7 @@ function AddRecipeView({
 
         <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} ingredients · {issues.length} checks</strong><small>{draftStorageStatus}</small></div>
         {(issues.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(issues, true)}><Check size={16} />Mark all review notes checked</button>}
-        {issues.length > 0 && <details className="recipe-issues" open><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
+        {issues.length > 0 && <details className="recipe-issues" open={issues.some(issue => issue.blocking) || undefined}><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
 
         {visibleWarnings.length > 0 && (
           <div className="warning-list">
@@ -5806,7 +5766,7 @@ function AddRecipeView({
                     })
                   }
                 >
-                  {labelMealSlot(slot)}
+                  {labelRecipeMealType(slot)}
                 </button>
               );
             })}
@@ -5846,6 +5806,7 @@ function AddRecipeView({
               Add row
             </button>
           </div>
+          <datalist id="ingredient-choice-groups">{[...new Set(draft.ingredients.flatMap(row => row.role === "optional" && row.choiceGroup ? [row.choiceGroup] : []))].map(group => <option key={group} value={group} />)}</datalist>
           <div className="ingredient-review-filters" role="group" aria-label="Ingredient review filter">
             <button type="button" aria-pressed={ingredientFilter === "all"} onClick={() => setIngredientFilter("all")}>All ingredients ({draft.ingredients.length})</button>
             <button type="button" aria-pressed={ingredientFilter === "needs-review"} onClick={() => setIngredientFilter("needs-review")}>Needs checking ({flagged.size})</button>
@@ -5936,25 +5897,28 @@ function AddRecipeView({
                     </datalist>
                   </label>
                   <div className="ingredient-review-actions">
-                    <label className="toggle-line"><input type="checkbox" checked={ingredientIncludedInShopping(ingredient, excludedShoppingIngredients)} onChange={event => onUpdateIngredient(ingredient.id, { shoppingIncluded: event.target.checked })} />Include in shopping</label>
                     <button className="text-button" type="button" aria-pressed={Boolean(ingredient.reviewed)} title={ingredient.reviewed ? "Mark ingredient as needing review" : "Confirm ingredient checked against source"} onClick={() => onUpdateIngredient(ingredient.id, { reviewed: !ingredient.reviewed, needsReview: Boolean(ingredient.reviewed) })}><Check size={14} />{ingredient.reviewed ? "Checked" : "Mark checked"}</button>
                   </div>
-                  <div className="ingredient-standard-details" data-review={reviewFields.has("pack") || undefined}><h4>Shopping details</h4><div className="ingredient-standard-row">
+                  <details className="ingredient-standard-details" open={reviewFields.has("pack") || undefined} data-review={reviewFields.has("pack") || undefined}>
+                    <summary>Optional? <small>{[ingredient.role === "side" ? "Side" : ingredient.role === "optional" ? "Planner choice" : "", !ingredientIncludedInShopping(ingredient, excludedShoppingIngredients) ? "Excluded from shopping" : ""].filter(Boolean).join(" · ")}</small></summary>
+                    <div className="ingredient-standard-row">
+                    <label className="toggle-line"><input type="checkbox" checked={!ingredientIncludedInShopping(ingredient, excludedShoppingIngredients)} onChange={event => onUpdateIngredient(ingredient.id, { shoppingIncluded: !event.target.checked })} />Exclude from shopping list</label>
                     <label className="ingredient-role-control">
                       Planner use
                       <select
                         aria-label="Planner use"
                         value={ingredient.role ?? "required"}
-                        onChange={(event) => onUpdateIngredient(ingredient.id, { role: event.target.value as IngredientRole })}
+                        onChange={(event) => onUpdateIngredient(ingredient.id, { role: event.target.value as IngredientRole, choiceGroup: undefined })}
                       >
                         <option value="required">Always include</option>
                         <option value="optional">Choose in planner</option>
                         <option value="side">Optional side</option>
                       </select>
                     </label>
+                    {ingredient.role === "optional" && <label>Choice group<input list="ingredient-choice-groups" placeholder="Meal choice" value={ingredient.choiceGroup ?? ""} onChange={event => onUpdateIngredient(ingredient.id, { choiceGroup: event.target.value || undefined })} /></label>}
                     {["can", "pack", "jar", "bottle"].includes(normalizeUnit(ingredient.unit)) && <><label>Pack size<input aria-label="Pack size" type="number" min="0" value={ingredient.packSize ?? ""} onChange={event => onUpdateIngredient(ingredient.id, { packSize: parseNumberInput(event.target.value) })} /></label><label>Pack unit<select aria-label="Pack unit" value={ingredient.packUnit ?? ""} onChange={event => onUpdateIngredient(ingredient.id, { packUnit: event.target.value as Ingredient["packUnit"] || undefined })}><option value="">Choose</option><option value="g">g</option><option value="ml">ml</option></select></label></>}
                     <button className="text-button" type="button" disabled={!suggestedShoppingName || shoppingName === suggestedShoppingName} onClick={() => onUpdateIngredient(ingredient.id, { canonicalName: suggestedShoppingName })}>Use suggested name: {suggestedShoppingName}</button>
-                  </div></div>
+                  </div></details>
 	                {(ingredient.needsReview || ingredient.originalLine) && (
 	                  <small className="ingredient-review-note">
 	                    Imported line{ingredient.originalLine ? `: ${ingredient.originalLine}` : ""}

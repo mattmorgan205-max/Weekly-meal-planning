@@ -503,10 +503,11 @@ test("snack groups survive recipe editing and combine case and whitespace varian
   assert.equal(snackColumn("Breakfast"), "Breakfast");
   assert.equal(draftToRecipe({ ...recipeToDraft(lunch), snackGroup: " " }).snackGroup, undefined);
 });
-test("all four columns require an explicit assignment, independent of meal type", () => {
+test("all five columns including Starters require an explicit assignment, independent of meal type", () => {
   const recipes = defaultSnackGroups.map((snackGroup, index) => ({ ...recipe(String(index)), snackGroup }));
   const groups = snackRecipeGroups([...recipes, { ...recipe("unassigned snack"), mealTypes: ["snack"] }]);
-  assert.deepEqual(groups.map(group => group.recipes.length), [1, 1, 1, 1]);
+  assert.equal(snackColumn(" starters "), "Starters");
+  assert.deepEqual(groups.map(group => group.recipes.length), [1, 1, 1, 1, 1]);
   assert.deepEqual(snackRecipeGroups([]).map(group => group.name), defaultSnackGroups);
   assert.equal(snackRecipeGroups([{ ...recipe("legacy"), snackGroup: "Puddings" }])[2].recipes[0].id, "legacy");
 });

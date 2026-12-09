@@ -1,6 +1,6 @@
 import type { AppState, GuidedShop, PlannedMeal, Recipe } from "./domain";
 
-export const defaultSnackGroups = ["Snacks and smoothies", "Sophia lunches", "Puddings", "Breakfast"];
+export const defaultSnackGroups = ["Snacks and smoothies", "Sophia lunches", "Puddings", "Breakfast", "Starters"];
 
 export function snackColumn(value?: string) {
   const key = value?.trim().replace(/\s+/g, " ").toLocaleLowerCase("en-GB");

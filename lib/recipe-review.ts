@@ -4,11 +4,14 @@ export type ReviewIssue = { key: string; message: string; ingredientId?: string;
 const genericImportWarnings = new Set([
   "This URL did not provide structured recipe data, so only likely recipe sections were imported.",
   "Review the imported recipe before saving it to your library.",
-  "Some extracted ingredient lines need review."
+  "Some extracted ingredient lines need review.",
+  "Some ingredient quantities or units need review.",
+  "Nothing has been saved to the recipe library yet."
 ]);
 
 export function actionableImportWarnings(warnings: string[]) {
-  return warnings.filter(warning => !genericImportWarnings.has(warning.trim()));
+  return [...new Set(warnings)].filter(warning => !genericImportWarnings.has(warning.trim())
+    && !/^(?:(?:Browser|Online) OCR was used|(?:Online )?OCR crop mode:|Online OCR received the |The image was compressed|Raw OCR text was re-parsed|A raw OCR line was moved|Selected file:)/i.test(warning));
 }
 export function reviewIssueSignature(draft: ImportDraft, issue: ReviewIssue) {
   const method = draft.instructions.map(step => step.trim()).filter(Boolean);
@@ -49,14 +52,10 @@ export function ingredientIssues(ingredient: Ingredient): ReviewIssue[] {
   if (!ingredient.name.trim()) add("name", "Ingredient name is missing.", true);
   if (ingredient.quantity !== undefined && (!Number.isFinite(ingredient.quantity) || ingredient.quantity < 0)) add("quantity", "Quantity must be a non-negative number.", true);
   if (ingredient.packSize !== undefined && (!Number.isFinite(ingredient.packSize) || ingredient.packSize <= 0 || !ingredient.packUnit)) add("pack", "Enter a positive pack size and its unit.", true);
-  if (ingredient.reviewed) return issues;
-  if (ingredient.packSize && /drained/i.test(ingredient.originalLine ?? "")) add("drained", "Check whether the stated pack size is net or drained weight.");
-  if (ingredient.needsReview || ingredient.confidence === "low") add("extraction", "Check the extracted name and amount against the source.");
-  if (ingredient.quantity === undefined) add("amount", "No numeric amount; keep as unspecified or enter an amount.");
-  if (["cup", "fl oz", "pt", "qt", "gal", "tsp", "tbsp"].includes(normalizeUnit(ingredient.unit)) && !ingredient.measurementSystem) add("measure", "Measurement convention is unspecified; volume conversions stay separate.");
-  if (/\bor\b|\d\s*[-–]\s*\d/.test(ingredient.originalLine ?? ingredient.name)) add("choice", "Check the alternative or quantity range; no option has been chosen automatically.");
-  const suggested = canonicalizeIngredientName(ingredient.name).canonicalName;
-  if (ingredient.canonicalName && ingredient.canonicalName !== suggested) add("matching", `Shopping name differs from suggested '${suggested}'. Keep it or apply the suggestion.`);
+  if (ingredient.reviewed || issues.length) return issues;
+  if (/\d\s*[-–]\s*\d/.test(ingredient.originalLine ?? "")) add("choice", "Check which amount to use for this quantity range.");
+  else if (ingredient.confidence === "low" && ingredient.originalLine && /\d/.test(ingredient.originalLine)) add("extraction", "Check the extracted amount against the source.");
+  else if (ingredient.reviewed === false && ingredient.needsReview) add("manual", "Marked for review.");
   return issues;
 }
 
@@ -69,19 +68,9 @@ export function reviewRecipe(draft: ImportDraft, recipes: Recipe[] = [], editing
   if (!draft.instructions.some(step => step.trim() && !/^(add cooking instructions|review the photo)/i.test(step))) issues.push({ key: "method", message: "The method is missing or incomplete." });
   if (draft.totalMinutes !== undefined && draft.totalMinutes < Math.max(draft.prepMinutes ?? 0, draft.cookMinutes ?? 0)) issues.push({ key: "time", message: "Total time is shorter than preparation or cooking time." });
   if (/\bcontinued\b|→/.test(draft.sourceText ?? draft.rawText ?? "")) issues.push({ key: "page", message: "The source may continue on another page. Check the method is complete." });
-  const names = new Set<string>();
-  for (const ingredient of draft.ingredients) {
-    const name = canonicalizeIngredientName(ingredient.name).canonicalName;
-    if (names.has(name)) issues.push({ key: `repeat:${ingredient.id}`, ingredientId: ingredient.id, message: "Repeated ingredient: confirm it belongs to a separate part of the recipe." });
-    names.add(name);
-  }
   const titleKey = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
   const urlKey = (value?: string) => { try { const url = new URL(value!); return url.origin + url.pathname.replace(/\/$/, ""); } catch { return ""; } };
   const duplicate = recipes.find(recipe => recipe.id !== editingId && (titleKey(recipe.title) === titleKey(draft.title) || (urlKey(draft.sourceUrl) && urlKey(recipe.sourceUrl) === urlKey(draft.sourceUrl))));
-  const method = draft.instructions.join(" ").toLowerCase();
-  for (const name of ["water", "oil", "butter", "salt", "pepper", "cornflour"]) {
-    if (new RegExp(`\\b${name}\\b`).test(method) && !draft.ingredients.some(row => new RegExp(`\\b${name}\\b`).test(row.name.toLowerCase()))) issues.push({ key: `method:${name}`, message: `${name} appears in the method but not the ingredient list. Check whether it is needed.` });
-  }
   if (duplicate) issues.push({ key: "duplicate", message: `Possible duplicate: ${duplicate.title}. Saving will create a separate recipe.` });
   return issues.filter(issue => issue.blocking || draft.reviewAcknowledgements?.[issue.key] !== reviewIssueSignature(draft, issue));
 }

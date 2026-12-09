@@ -34,4 +34,13 @@ assert.equal(draft.ingredients[0].unit, "g");
 assert.deepEqual(draft.instructions, ["Chop carrots.", "Simmer carrots."]);
 assert.equal(draft.prepMinutes, 10);
 assert.equal(draft.cookMinutes, 25);
-console.log("URL import regression checks passed (structured and fallback HTML).");
+for (const page of [
+  '<script type="application/ld+json">' + JSON.stringify({ "@type":"Recipe",name:"Weeknight bowl", recipeIngredient:["300g chicken or tofu", "To serve", "2 flatbreads"],recipeInstructions:["Cook."] }) + '</script>',
+  '<h1>Weeknight bowl</h1><h2>Ingredients</h2><li>300g chicken or tofu</li><h3>To serve</h3><li>2 flatbreads</li><h2>Method</h2><p>Cook thoroughly.</p>'
+]) {
+  html = page;
+  const { ingredients } = await importPage();
+  assert.deepEqual(ingredients.map(i => [i.name,i.role,i.quantity]), [["chicken","optional",300],["tofu","optional",300],["flatbreads","side",2]]);
+  assert.equal(ingredients[0].choiceGroup, ingredients[1].choiceGroup);
+}
+console.log("URL import regression checks passed (structured and fallback HTML, alternatives and sides).");

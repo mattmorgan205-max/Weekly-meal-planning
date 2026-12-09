@@ -1,8 +1,7 @@
 import {
   createId,
   inferRecipeMealTypes,
-  isLikelyIngredientLine,
-  parseIngredientLine,
+  parseRecipeIngredients,
   type ImportDraft
 } from "@/lib/domain";
 
@@ -197,14 +196,12 @@ function pageTimes(html: string) {
 function draftFromJsonLd(recipe: JsonLdRecipe, sourceUrl: string, html: string): ImportDraft {
   const yieldText = Array.isArray(recipe.recipeYield) ? recipe.recipeYield[0] : recipe.recipeYield;
   const servings = Number(yieldText?.match(/\d+/)?.[0]) || 4;
-  const ingredients = (recipe.recipeIngredient ?? [])
-    .filter((line) => typeof line === "string" && line.trim())
-    .map((line) => parseIngredientLine(cleanRecipeText(line), { strict: true }));
   const instructions = Array.isArray(recipe.recipeInstructions)
     ? recipe.recipeInstructions.flatMap((step) => normalizeInstruction(step))
     : recipe.recipeInstructions
       ? [recipe.recipeInstructions]
       : ["Add cooking instructions."];
+  const { ingredients } = parseRecipeIngredients((recipe.recipeIngredient ?? []).filter(line => typeof line === "string" && line.trim()).map(cleanRecipeText), instructions, true, true);
 
   return {
     id: createId("draft"),
@@ -275,21 +272,19 @@ function extractDomFallbackDraft(html: string, sourceUrl: string): ImportDraft {
     "URL import draft";
   const servingsMatch = lines.join("\n").match(/\b(?:serves|servings|yield)\s*:?\s*(\d+)/i);
   const servings = servingsMatch ? Number(servingsMatch[1]) : 4;
-  const ingredientLines = [
-    ...scopedIngredients,
-    ...(ingredientHeadingIndex >= 0 ? takeSection(lines, ingredientHeadingIndex, sectionStopPattern, 35) : [])
-  ]
-    .map((line) => line.replace(/^[-*•]\s*/, "").trim())
-    .filter((line, index, allLines) => allLines.indexOf(line) === index)
-    .filter((line) => isLikelyIngredientLine(line, true))
-    .slice(0, 30);
-  const ingredients = ingredientLines.map((line) => parseIngredientLine(line, { strict: true }));
+  const section = ingredientHeadingIndex < 0 ? [] : [lines[ingredientHeadingIndex], ...takeSection(lines, ingredientHeadingIndex, sectionStopPattern, 35)];
+  const cleanLine = (line: string) => line.replace(/^[-*•]\s*/, "").trim();
+  const sectionLines = section.map(cleanLine);
+  const extras = [...new Set(scopedIngredients.map(cleanLine))].filter(line => !sectionLines.includes(line));
+  // Class-scoped supplements may precede a "To serve" section in the source.
+  const ingredientLines = [...extras, ...sectionLines];
   const methodLines = uniqueInstructions(scopedInstructions.length ? scopedInstructions :
     (methodHeadingIndex >= 0 ? takeSection(lines, methodHeadingIndex, /^(nutrition|comments|reviews|related|you may also like|ingredients)\b/i, 40) : []))
     .map((line) => line.replace(/^\d+[.)]\s*/, "").trim())
     .filter((line, index, allLines) => line.length > 4 && allLines.indexOf(line) === index)
     .slice(0, 30);
   const warnings: string[] = [];
+  const { ingredients } = parseRecipeIngredients(ingredientLines, methodLines, true);
 
   if (!servingsMatch) warnings.push("Servings were not found, so the draft defaults to 4.");
   if (ingredients.length < 2) {

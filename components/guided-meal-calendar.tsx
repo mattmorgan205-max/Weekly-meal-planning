@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CornerDownRight, Plus, Trash2, Undo2, Wand2 } from "lucide-react";
+import { CornerDownRight, Plus, SlidersHorizontal, Trash2, Undo2, Wand2 } from "lucide-react";
+import { GuidedMealOptions } from "./guided-meal-options";
 import { addDays, formatDateKey, type AppState, type DinnerAttendance, type MealSlot, type PlannedMeal } from "@/lib/domain";
 import { attendanceForSlot, attendancePortions, dinerIsSelected, dinnerNeedsMeal, recipeAllowedForState, scaleMealPortions } from "@/lib/guided-shop";
 import { mealCalendarDays, mealSource } from "@/lib/guided-planning";
@@ -19,6 +20,9 @@ export function GuidedMealCalendar({ state, updateState, controls, onOpenMeal, o
   const codes = dinerBadgeCodes(diners);
   const [today, setToday] = useState(() => formatDateKey(new Date()));
   const [notice, setNotice] = useState("");
+  const [optionsId, setOptionsId] = useState("");
+  const editing = state.plannedMeals.find(row => row.id === optionsId);
+  const editingRecipe = editing && state.recipes.find(row => row.id === editing.recipeId);
   const [deleted, setDeleted] = useState<{ meal: PlannedMeal; excluded: boolean; remainingIds: string[]; attendance?: DinnerAttendance } | null>(null);
   useEffect(() => {
     const refresh = () => setToday(formatDateKey(new Date()));
@@ -80,6 +84,7 @@ export function GuidedMealCalendar({ state, updateState, controls, onOpenMeal, o
                     {selected && slot === "dinner" && recipe && !recipeAllowedForState(state, recipe, date) && <small className="meal-calendar-warning">{dinnerNeedsMeal(attendance) ? "Check diners" : "Not shopping for this dinner"}</small>}
                     {selected && <div className="meal-calendar-actions">
                       {!placeholder && controls.moveControl(meal)}
+                      {recipe && !placeholder && <button type="button" className="icon-button" aria-haspopup="dialog" title={`Meal options for ${title}`} onClick={() => setOptionsId(meal.id)}><SlidersHorizontal size={14}/></button>}
                       {!placeholder && meal.notes !== "Leftovers" && <button className="icon-button" type="button" title={`Add leftovers of ${title} to tomorrow's lunch`} onClick={() => {
                         onAddLeftovers(meal); setDeleted(null);
                         const tomorrow = formatDateKey(addDays(new Date(`${date}T12:00:00`), 1));
@@ -96,5 +101,7 @@ export function GuidedMealCalendar({ state, updateState, controls, onOpenMeal, o
         })}
       </div>
     </div>
+    {editing && editingRecipe && <GuidedMealOptions key={editing.id} recipe={editingRecipe} meal={editing} exclusions={state.settings.excludedShoppingIngredients} onClose={() => setOptionsId("")}
+      onEdit={edit => updateState(current => ({ ...current, plannedMeals: current.plannedMeals.map(row => row.id === editing.id && row.recipeId === editingRecipe.id ? edit(row) : row) }))} />}
   </>;
 }

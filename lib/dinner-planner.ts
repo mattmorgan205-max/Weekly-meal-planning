@@ -1,6 +1,8 @@
 import {
   addDays,
   canonicalizeIngredientName,
+  ingredientChoiceGroups,
+  plannedChoiceIds,
   formatDateKey,
   normalizeMealTypes,
   totalRecipeMinutes,
@@ -243,7 +245,7 @@ function scaledSideIngredient(ingredient: Ingredient, recipe: Recipe, peopleCoun
   return {
     ...ingredient,
     id: `auto_side_${recipe.id}_${ingredient.id}`,
-    quantity: typeof ingredient.quantity === "number" ? ingredient.quantity * factor : 1,
+    quantity: typeof ingredient.quantity === "number" ? ingredient.quantity * factor : undefined,
     unit: ingredient.unit || "item",
     role: "side",
     needsReview: false
@@ -259,22 +261,25 @@ function buildRecipeCandidates(
   preferenceScore: number
 ) {
   const requiredIngredients = recipe.ingredients.filter((ingredient) => (ingredient.role ?? "required") === "required");
-  const optionalIngredients = recipe.ingredients.filter((ingredient) => ingredient.role === "optional");
   const sideIngredients = recipe.ingredients.filter((ingredient) => ingredient.role === "side");
-  const optionalChoices: Array<Ingredient | undefined> = [undefined, ...optionalIngredients];
+  let alternatives: Ingredient[][] = [[]];
+  for (const { key, options } of ingredientChoiceGroups(recipe.ingredients)) {
+    const choices = key ? options : [undefined, ...options];
+    alternatives = alternatives.flatMap(base => choices.map(row => row ? [...base, row] : base)).slice(0, 64);
+  }
 
-  const candidates = optionalChoices.map<DinnerCandidate>((selectedOptional) => {
-    const includedWithoutSides = selectedOptional ? [...requiredIngredients, selectedOptional] : requiredIngredients;
+  const candidates = alternatives.map<DinnerCandidate>((selection) => {
+    const includedWithoutSides = [...requiredIngredients, ...selection];
     const matchedSides = sideIngredients.filter((side) =>
       coveredTargets([side], targets, ingredientAliases).length > 0
-    );
+    ).filter((side, index, sides) => !side.choiceGroup || sides.findIndex(s => s.choiceGroup === side.choiceGroup) === index);
     const includedIngredients = [...includedWithoutSides, ...matchedSides];
     return {
-      key: `${recipe.id}:${selectedOptional?.id ?? "base"}`,
+      key: `${recipe.id}:${selection.map(i => i.id).join(",") || "base"}`,
       recipe,
-      selectedIngredientIds: selectedOptional ? [selectedOptional.id] : [],
+      selectedIngredientIds: selection.map(i => i.id),
       extraSideIngredients: matchedSides.map((ingredient) => scaledSideIngredient(ingredient, recipe, peopleCount)),
-      category: classifyRecipe(recipe, includedWithoutSides, selectedOptional),
+      category: classifyRecipe(recipe, includedWithoutSides, selection.find(i => categoryFromText(i.name) !== "vegetarian")),
       quick: totalRecipeMinutes(recipe) > 0 && totalRecipeMinutes(recipe) < 30,
       historyCount,
       familiarPriority: familiarPriority(recipe, historyCount),
@@ -293,16 +298,14 @@ function buildRecipeCandidates(
 }
 
 function classifyPlannedMeal(recipe: Recipe, meal: PlannedMeal) {
-  const selectedIds = new Set(meal.selectedIngredientIds ?? []);
-  const selectedOptional = recipe.ingredients.find(
-    (ingredient) => ingredient.role === "optional" && selectedIds.has(ingredient.id)
-  );
+  const selectedIds = new Set(plannedChoiceIds(recipe.ingredients, meal.selectedIngredientIds));
+  const selection = recipe.ingredients.filter(i => selectedIds.has(i.id));
   const ingredients = [
     ...recipe.ingredients.filter((ingredient) => (ingredient.role ?? "required") === "required"),
-    ...(selectedOptional ? [selectedOptional] : []),
+    ...selection,
     ...(meal.extraSideIngredients ?? [])
   ];
-  return classifyRecipe(recipe, ingredients, selectedOptional);
+  return classifyRecipe(recipe, ingredients, selection.find(i => categoryFromText(i.name) !== "vegetarian"));
 }
 
 function categoryTargets(total: number): Record<TargetDinnerCategory, number> {

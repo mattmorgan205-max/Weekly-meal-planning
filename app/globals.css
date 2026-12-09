@@ -3585,7 +3585,7 @@ h3 {
 .snack-selections .section-heading .muted { font-size: 0.85rem; }
 .snack-search { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .snack-search input { min-width: 0; min-height: 36px; padding: 7px 10px; }
-.snack-groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.snack-groups { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; align-items: start; }
 .snack-group { min-width: 0; }
 .snack-group-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 6px; }
 .snack-group h4 { margin: 0; font-size: 0.9rem; overflow-wrap: anywhere; }
@@ -3618,7 +3618,7 @@ h3 {
   .supply-category-columns { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
-  .snack-column-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .snack-column-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 12px; border-bottom: 1px solid var(--line); }
   .snack-column-tabs button { padding: 8px 3px; border: 0; border-radius: 0; border-bottom: 3px solid transparent; background: transparent; font-size: 0.8rem; overflow-wrap: anywhere; }
   .snack-column-tabs button[aria-selected=true] { border-bottom-color: #226b55; color: #226b55; background: #eff6f1; }
   .snack-column-tabs small { display: block; margin-top: 4px; }
@@ -3882,6 +3882,21 @@ h3 {
   .guided-selected-days .meal-calendar-actions { grid-column: 2; grid-row: 2; margin: 0; gap: 0; }
 }
 .guided-plan-details { font-size: 0.8rem; }
+.guided-options-dialog { width: min(26rem, calc(100% - 2rem)); max-height: calc(100dvh - 3rem); margin: auto; padding: 16px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: white; }
+.guided-options-dialog[open] { display: grid; gap: 14px; }
+.guided-options-dialog::backdrop { background: rgb(28 33 29 / 48%); }
+.guided-options-dialog h3, .guided-options-dialog h4 { margin: 0; }
+.guided-options-dialog section, .meal-choice-control { display: grid; gap: 6px; min-width: 0; }
+.guided-options-dialog .section-heading { align-items: flex-start; }
+.guided-options-dialog select, .meal-choice-control select { width: 100%; min-width: 0; }
+.guided-option-side { display: flex; gap: 8px; align-items: center; }
+.guided-option-side > :first-child { flex: 1; min-width: 0; }
+.guided-options-dialog .primary-button { justify-self: end; }
+.ingredient-standard-details summary { cursor: pointer; font-weight: 600; }
+.ingredient-standard-details summary small { color: var(--muted); }
+@media (min-width: 1001px) and (max-width: 1450px) {
+  .guided-selected-days .meal-calendar-source, .guided-selected-days .meal-calendar-actions { grid-column: 1 / -1; grid-row: auto; }
+}
 .guided-plan-details summary { cursor: pointer; padding-block: 8px; color: var(--muted); }
 .guided-plan-details dl { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin: 8px 0; }
 .guided-plan-details dl > div { display: flex; justify-content: space-between; gap: 6px; }

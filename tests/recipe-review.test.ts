@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { draftFromOcrText, ingredientChoiceGroups, plannedRecipeIngredients } from "../lib/domain";
 import { actionableImportWarnings } from "../lib/recipe-review";
 import { canonicalizeIngredientName, completedTotalMinutes, draftToRecipe, generateShoppingList, ingredientIncludedInShopping, parseIngredientLine, parseRecipeText, recipeToDraft, seedState, type Ingredient } from "../lib/domain";
 import { acknowledgeReviewIssues, draftStorageKey, ingredientIssues, ingredientReviewFields, readDraftArchive, reviewRecipe, upsertDraftArchive, type SavedRecipeDraft } from "../lib/recipe-review";
@@ -39,7 +40,7 @@ test("review acknowledgements survive saving but relevant edits and blocking err
   assert.ok(reviewRecipe({ ...checked, instructions: ["Add cooking instructions."] }).some(issue => issue.key === "method"));
   const invalid = { ...initial, title: "", servings: 0 };
   assert.ok(reviewRecipe(acknowledgeReviewIssues(invalid, reviewRecipe(invalid))).filter(issue => issue.blocking).length >= 2);
-  const ingredient = parseIngredientLine("milk");
+  const ingredient = parseIngredientLine("1-2 eggs");
   const withIngredient = { ...draft(), ingredients: [ingredient] };
   const issues = reviewRecipe(withIngredient);
   assert.ok(ingredientReviewFields(issues, ingredient.id).has("quantity"));
@@ -80,7 +81,7 @@ test("fractions, packs and drained weights retain meaning", () => {
 test("ambiguous volume stays separate until a convention is explicitly selected", () => {
   const cup = parseIngredientLine("1 cup milk"), ml = parseIngredientLine("100ml milk");
   assert.equal(shopping([cup, ml]).length, 2);
-  assert.ok(ingredientIssues(cup).some(row => row.key.endsWith(":measure")));
+  assert.deepEqual(ingredientIssues(cup), []);
   assert.equal(shopping([{ ...cup, measurementSystem: "metric" }, ml])[0].quantity, 350);
   assert.ok(Math.abs(shopping([{ ...cup, measurementSystem: "us" }, ml])[0].quantity! - 336.588) < 0.00001);
 });
@@ -108,19 +109,48 @@ test("household measurement convention applies across saved recipes without rewr
   assert.ok(Math.abs(us[0].quantity! - 336.588) < 0.00001);
   assert.equal(JSON.stringify(recipe), before);
 });
-test("review catches duplicates, invalid values, missing method and method-only ingredients", () => {
+test("review catches duplicates, invalid values and missing methods, not incidental method ingredients", () => {
   const recipe = draftToRecipe(draft());
   assert.ok(reviewRecipe(draft(), [recipe]).some(row => row.key === "duplicate"));
   assert.ok(!reviewRecipe(draft(), [recipe], recipe.id).some(row => row.key === "duplicate"));
   assert.ok(reviewRecipe({ ...draft(), servings: 0 }).some(row => row.blocking));
   assert.ok(reviewRecipe({ ...draft(), instructions: [] }).some(row => row.key === "method"));
-  assert.ok(reviewRecipe({ ...draft(), instructions: ["Stir in cornflour."] }).some(row => row.key === "method:cornflour"));
+  assert.deepEqual(reviewRecipe({ ...draft(), instructions: ["Stir in cold water and cornflour. Season with salt."] }), []);
+  assert.deepEqual(ingredientIssues(parseIngredientLine("parsley, to taste")), []);
   assert.ok(ingredientIssues({ ...parseIngredientLine("1g salt"), quantity: -1, reviewed: true }).some(row => row.blocking));
 });
 test("text import preserves source and separates time fields", () => {
   const source = "Soup\nServes 4\nPrep: 10 mins\nCook: 1 hour 20 mins\nTotal: 90 mins\nIngredients\n2 carrots\nMethod\nRoast.";
   const result = parseRecipeText(source, "paste");
   assert.equal(result.sourceText, source); assert.equal(result.prepMinutes, 10); assert.equal(result.cookMinutes, 80); assert.equal(result.totalMinutes, 90);
+});
+test("paste and OCR retain independent alternatives, quantities and opt-in sides after saving", () => {
+  const source = "Weeknight bowl\nServes 4\nIngredients\n400g chicken or tofu\n200g rice or 100g noodles\n1 carrot, chopped or grated\nSides:\n2 flatbreads\nMethod\nCook until tender.";
+  for (const result of [parseRecipeText(source, "paste"), draftFromOcrText(source)]) {
+    const recipe = draftToRecipe(result);
+    const groups = ingredientChoiceGroups(recipe.ingredients);
+    assert.deepEqual(groups.map(group => group.options.map(i => i.name)), [["chicken","tofu"],["rice","noodles"]]);
+    const base = { peopleCount: 2, selectedIngredientIds: [] as string[] };
+    assert.deepEqual(plannedRecipeIngredients(recipe, base).map(i => i.quantity), [200,100,0.5]);
+    const alt = groups.map(g => g.options[1].id);
+    const side = recipe.ingredients.find(i => i.role === "side")!;
+    assert.equal(side.name, "flatbreads");
+    const meal = { ...base, id:"meal", recipeId:recipe.id, date:"2026-12-08", slot:"dinner" as const,
+      selectedIngredientIds:alt, extraSideIngredients:[{ ...side, quantity:1 }] };
+    const list = generateShoppingList([recipe], [meal], { ...seedState().settings, includeStaples:true }, {}, {}, []);
+    assert.deepEqual(list.map(i => [i.name,i.quantity]).sort(), [["carrot",0.5],["flatbread",1],["noodle",50],["tofu",200]].sort());
+    assert.equal(recipe.ingredients[1].originalLine, "400g chicken or tofu");
+    const anotherDinner = { ...meal, id:"second", shoppingInclusions:{ [alt[1]]:false } };
+    const twoDinners = generateShoppingList([recipe], [meal, anotherDinner], { ...seedState().settings, includeStaples:true }, {}, {}, []);
+    assert.equal(twoDinners.find(i => i.name === "noodle")?.quantity, 50);
+    assert.equal(twoDinners.find(i => i.name === "tofu")?.quantity, 400);
+  }
+});
+test("a simple serving suggestion is optional and never doubles a listed ingredient", () => {
+  const source = "Dinner\n2 chicken breasts or thighs\nTo serve\nnaan\nMethod\nRoast. Serve with rice or naan.";
+  const rows = parseRecipeText(source, "paste").ingredients;
+  assert.deepEqual(rows.map(i => [i.name, i.role]), [["chicken breasts","optional"],["chicken thighs","optional"],["naan","side"],["rice","side"]]);
+  assert.equal(rows[2].choiceGroup, rows[3].choiceGroup);
 });
 test("draft archive round trips source and changes without overwriting other drafts or accounts", () => {
   const record: SavedRecipeDraft = { draft: draft(), editingRecipeId: null, tagInput: "test", importMode: "paste", importText: "source", importUrl: "", photoRawText: "", savedAt: "2026-11-23" };
