@@ -96,14 +96,12 @@ Uploaded meal pictures are kept in the private `recipe-images` Supabase Storage 
 
 Vercel is the recommended free host for this app because it runs Next.js and API routes smoothly without the cold-start behavior of free always-idle web services.
 
-## Free Photo OCR
+## Photo import
 
-Photo import is free-first and privacy-conscious:
-
-- The default "Read photo privately" button uses Tesseract.js in the browser, so the recipe photo does not leave the device.
-- The image can be rotated and cropped to the whole recipe, ingredients, or method before OCR.
+- Choose, paste or drop a recipe photo. The browser prepares a JPEG preview locally, using a lazy-loaded HEIC/HEIF decoder when needed. Crop and rotate before sending.
+- Set `OCR_SPACE_API_KEY` on the server. Only after confirmation does Weekwise send the preview to OCR.Space for online text extraction.
+- With Gemini enabled, a successful scan also sends the preview and extracted recipe to Google for verification. The photo panel displays the result. Retry Gemini checks the current draft without repeating OCR or automatically changing edits.
 - Raw OCR text can be edited, re-parsed, or moved line-by-line into ingredients or method during review.
-- "Try free online OCR" is optional and sends the compressed selected crop to OCR.Space through the app server. Add `OCR_SPACE_API_KEY` to enable it.
 - No recipe is saved until the review screen is accepted.
 
 ## Private Asda Helper Extension

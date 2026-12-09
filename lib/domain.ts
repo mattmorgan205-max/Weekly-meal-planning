@@ -1112,7 +1112,7 @@ export function draftFromOcrText(text: string, fileName = "Recipe book import") 
   const warnings = [...draft.warnings];
 
   if (cleanedText.length < 120) {
-    warnings.push("Only a small amount of text was found. Retake the photo or try the free online OCR fallback.");
+    warnings.push("Only a small amount of text was found. Check the crop or retake the photo.");
   }
 
   if (draft.ingredients.length < 2) {

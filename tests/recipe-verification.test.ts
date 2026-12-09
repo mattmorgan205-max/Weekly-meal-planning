@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { draftToRecipe, parseRecipeText } from "../lib/domain";
+import { draftFromOcrText, draftToRecipe, parseRecipeText } from "../lib/domain";
 import { acknowledgeReviewIssues, ingredientReviewFields, reviewRecipe } from "../lib/recipe-review";
 import { applyVerification, parseFindings, verificationInput, type Finding } from "../lib/recipe-verification";
 import { flash, lite, parseInput, verificationCost, verifyWithGemini, type Ledger } from "../lib/gemini-verifier";
@@ -19,6 +19,20 @@ test("only the recipe and source are sent; household edits and metadata stay out
   assert.deepEqual(parseInput(payload), payload);
   assert.throws(() => parseInput({ ...input, image: "https://untrusted.invalid/" }));
   assert.throws(() => parseInput({ ...input, source: "a".repeat(90000) }));
+});
+
+test("online OCR supplies Gemini with the preview and source, never the original HEIC or filename", () => {
+  const text = "Tomato soup\nServes 4\nIngredients\n2 onions\n400g tomatoes\nMethod\nSimmer.";
+  const image = "data:image/jpeg;base64,/9j/2Q==";
+  const photo = { ...draftFromOcrText(text, "private.HEIC"), source: "private.HEIC", photoDataUrl: image };
+  const check = parseInput(verificationInput(photo));
+  assert.equal(check.image, image);
+  assert.equal(check.source, text);
+  assert.equal(check.recipe.ingredients.length, 2);
+  assert(!JSON.stringify(check).includes("private.HEIC"));
+  assert.equal(verificationInput({ ...photo, importedFrom: "paste" }).image, undefined);
+  assert.throws(() => parseInput({ ...check, image: "data:image/heic;base64,AAAA" }));
+  assert(!draftFromOcrText("Soup").warnings.some(w => w.includes("OCR fallback")));
 });
 
 test("evidence and allowed fields are checked before any changes", () => {

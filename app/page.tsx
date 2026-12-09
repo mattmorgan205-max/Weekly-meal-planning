@@ -163,6 +163,7 @@ type SyncStatus = "local" | "loading" | "saving" | "saved" | "offline" | "error"
 type MealPickerGroup = MealSlot | "all";
 type RecipeGroupFilter = MealSlot | "all";
 type PhotoCropMode = "whole" | "ingredients" | "method";
+const photoFormats = "image/*,image/heic,image/heif,.heic,.heif";
 type MobilePlannerMode = "overview" | "day";
 type MobilePlannerTool = "use-up" | "auto-plan";
 type CloudHouseholdRole = "owner" | "editor" | "viewer";
@@ -508,16 +509,6 @@ function storeStatusItemKey(range: ReturnType<typeof normalizeDateRange>, itemId
   return `${storeStatusPrefixForRange(range)}${itemId}`;
 }
 
-function parseJsonResponse<T>(text: string, fallbackError: string): T | { error: string } {
-  if (!text) return { error: fallbackError };
-
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return { error: text || fallbackError };
-  }
-}
-
 function parseNumberInput(value: string) {
   if (value.trim() === "") return undefined;
   const parsed = Number(value);
@@ -852,12 +843,6 @@ function likelyHeicPhoto(file: File) {
   return name.endsWith(".heic") || name.endsWith(".heif") || file.type.includes("heic") || file.type.includes("heif");
 }
 
-function formatFileSize(bytes: number) {
-  if (bytes >= 1_000_000) return `${Math.round((bytes / 1_000_000) * 10) / 10} MB`;
-  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
-  return `${bytes} bytes`;
-}
-
 function isHttpUrl(value?: string) {
   if (!value) return false;
 
@@ -888,33 +873,32 @@ function loadImage(src: string) {
 }
 
 async function loadImageSource(file: File) {
+  const fromBitmap = (bitmap: ImageBitmap) => ({
+    source: bitmap as CanvasImageSource, width: bitmap.width, height: bitmap.height, close: () => bitmap.close()
+  });
   if (typeof createImageBitmap === "function") {
     try {
-      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" } as ImageBitmapOptions);
-      return {
-        source: bitmap as CanvasImageSource,
-        width: bitmap.width,
-        height: bitmap.height,
-        close: () => bitmap.close()
-      };
+      return fromBitmap(await createImageBitmap(file, { imageOrientation: "from-image" }));
     } catch {
-      // Fall back to data URL loading below. Some browsers reject certain JPEG encodings here.
+      // Prefer native decoding where available, particularly on iPhone.
     }
   }
 
-  const dataUrl = await fileToDataUrl(file);
-  const image = await loadImage(dataUrl);
-
-  if (!image.naturalWidth || !image.naturalHeight) {
-    throw new Error("Image could not be loaded. Try exporting the recipe photo as a standard JPEG or PNG.");
+  const url = URL.createObjectURL(file);
+  try {
+    const image = await loadImage(url);
+    return { source: image as CanvasImageSource, width: image.naturalWidth, height: image.naturalHeight,
+      close: () => URL.revokeObjectURL(url) };
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    if (!likelyHeicPhoto(file)) throw error;
+    try {
+      const { heicTo } = await import("heic-to/csp");
+      return fromBitmap(await heicTo({ blob: file, type: "bitmap" }));
+    } catch {
+      throw new Error("This HEIC photo could not be opened. Try another photo or export it as JPEG.");
+    }
   }
-
-  return {
-    source: image as CanvasImageSource,
-    width: image.naturalWidth,
-    height: image.naturalHeight,
-    close: undefined
-  };
 }
 
 function cropForMode(width: number, height: number, cropMode: PhotoCropMode) {
@@ -933,12 +917,12 @@ function normalizeRotation(rotation: number) {
   return ((rotation % 360) + 360) % 360;
 }
 
-async function prepareRecipePhoto(file: File, cropMode: PhotoCropMode = "whole", rotation = 0, maxSide = 1500, quality = 0.72) {
+async function prepareRecipePhoto(file: File, cropMode: PhotoCropMode, rotation: number) {
   const loaded = await loadImageSource(file);
 
   try {
     const crop = cropForMode(loaded.width, loaded.height, cropMode);
-    const scale = Math.min(1, maxSide / Math.max(crop.width, crop.height));
+    const scale = Math.min(1, 1800 / Math.max(crop.width, crop.height));
     const cropWidth = Math.max(1, Math.round(crop.width * scale));
     const cropHeight = Math.max(1, Math.round(crop.height * scale));
     const normalizedRotation = normalizeRotation(rotation);
@@ -946,12 +930,14 @@ async function prepareRecipePhoto(file: File, cropMode: PhotoCropMode = "whole",
     const width = rotatedSideways ? cropHeight : cropWidth;
     const height = rotatedSideways ? cropWidth : cropHeight;
     const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const context = canvas.getContext("2d");
 
     if (!context) throw new Error("Image processing is not available in this browser.");
 
     canvas.width = width;
     canvas.height = height;
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, width, height);
     context.save();
 
     if (normalizedRotation === 90) {
@@ -968,27 +954,17 @@ async function prepareRecipePhoto(file: File, cropMode: PhotoCropMode = "whole",
     context.drawImage(loaded.source, crop.x, crop.y, crop.width, crop.height, 0, 0, cropWidth, cropHeight);
     context.restore();
 
-    const imageData = context.getImageData(0, 0, width, height);
-    const contrast = 1.18;
-    const midpoint = 128;
-
-    for (let index = 0; index < imageData.data.length; index += 4) {
-      const gray = imageData.data[index] * 0.299 + imageData.data[index + 1] * 0.587 + imageData.data[index + 2] * 0.114;
-      const enhanced = Math.max(0, Math.min(255, (gray - midpoint) * contrast + midpoint));
-      imageData.data[index] = enhanced;
-      imageData.data[index + 1] = enhanced;
-      imageData.data[index + 2] = enhanced;
-    }
-
-    context.putImageData(imageData, 0, 0);
-
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    // OCR.Space gets a greyscale copy on the server. Preserve colour for the preview and Gemini.
+    const encode = (quality: number) => new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((nextBlob) => (nextBlob ? resolve(nextBlob) : reject(new Error("Photo compression failed."))), "image/jpeg", quality);
     });
-    const suffix = cropMode === "whole" ? "recipe" : cropMode;
-    const compressedFile = new File([blob], file.name.replace(/\.[^.]+$/, `-${suffix}.jpg`), { type: "image/jpeg" });
+    let blob = await encode(0.86);
+    if (blob.size > 2_500_000) blob = await encode(0.68);
+    if (blob.size > 2_500_000) throw new Error("The photo is too large. Try a smaller crop.");
+    const compressedFile = new File([blob], "recipe.jpg", { type: "image/jpeg" });
 
     return {
+      original: file,
       file: compressedFile,
       dataUrl: await fileToDataUrl(compressedFile),
       cropMode,
@@ -1051,51 +1027,6 @@ async function dataUrlToBlob(dataUrl: string) {
   const response = await fetch(dataUrl);
   if (!response.ok) throw new Error("The saved meal picture could not be prepared for upload.");
   return response.blob();
-}
-
-async function recognizeRecipePhoto(
-  prepared: { file: File; dataUrl: string },
-  originalFile: File,
-  onProgress: (message: string) => void
-) {
-  const { recognize } = await import("tesseract.js");
-  const candidates: Array<{ label: string; image: string | File }> = [
-    { label: "processed image", image: prepared.dataUrl },
-    { label: "processed file", image: prepared.file }
-  ];
-
-  if (prepared.file !== originalFile) {
-    candidates.push({ label: "original file", image: originalFile });
-  }
-
-  let lastError: unknown = null;
-
-  for (const candidate of candidates) {
-    try {
-      onProgress(`Reading ${candidate.label} privately...`);
-      const result = await recognize(candidate.image, "eng", {
-        logger: (message: { status?: string; progress?: number }) => {
-          if (message.status && typeof message.progress === "number") {
-            onProgress(`${message.status} ${Math.round(message.progress * 100)}%`);
-          }
-        }
-      });
-      const text = result.data.text.trim();
-
-      if (text) {
-        return {
-          text,
-          warning: candidate.label === "processed image" ? "" : `Private OCR worked using the ${candidate.label}.`
-        };
-      }
-
-      lastError = new Error(`Private OCR did not find text in the ${candidate.label}.`);
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw lastError instanceof Error ? lastError : new Error("Browser OCR could not read this photo.");
 }
 
 function syncStatusCopy(status: SyncStatus) {
@@ -1173,12 +1104,27 @@ export default function Home() {
   const [importText, setImportText] = useState(samplePasteText);
   const [importUrl, setImportUrl] = useState("");
   const [photoFile, setPhotoFile] = useState<File | null>(null);
-  const [compressedPhotoFile, setCompressedPhotoFile] = useState<File | null>(null);
-  const [photoPreview, setPhotoPreview] = useState<string>("");
+  const [preparedPhoto, setPreparedPhoto] = useState<Awaited<ReturnType<typeof prepareRecipePhoto>> | null>(null);
+  const [photoError, setPhotoError] = useState("");
+  const photoRequest = useRef<AbortController | null>(null);
   const [photoCropMode, setPhotoCropMode] = useState<PhotoCropMode>("whole");
   const [photoRotation, setPhotoRotation] = useState(0);
   const [photoRawText, setPhotoRawText] = useState("");
   const [draft, setDraft] = useState<ImportDraft>(() => emptyDraft());
+  const currentPhoto = preparedPhoto && preparedPhoto.original === photoFile &&
+    preparedPhoto.cropMode === photoCropMode && preparedPhoto.rotation === photoRotation ? preparedPhoto : null;
+  const photoPreview = photoFile ? currentPhoto?.dataUrl ?? "" : draft.photoDataUrl ?? "";
+  useEffect(() => {
+    if (!photoFile) return;
+    let cancelled = false;
+    setPhotoError("");
+    prepareRecipePhoto(photoFile, photoCropMode, photoRotation).then(photo => {
+      if (!cancelled) setPreparedPhoto(photo);
+    }).catch(error => {
+      if (!cancelled) setPhotoError(error instanceof Error ? error.message : "Could not open this photo.");
+    });
+    return () => { cancelled = true; };
+  }, [photoFile, photoCropMode, photoRotation]);
   const [tagInput, setTagInput] = useState("");
   const [tagCleanupOpen, setTagCleanupOpen] = useState(false);
   const [editingRecipeId, setEditingRecipeId] = useState<string | null>(null);
@@ -1201,7 +1147,7 @@ export default function Home() {
   const pendingSavedDraftRef = useRef<{ id: string; recipeId: string; scope: string; deviceInboxUrl?: string } | null>(null);
   useEffect(() => {
     setDraftStorageReady(false);
-    setDraft(emptyDraft()); setTagInput(""); setEditingRecipeId(null); setPhotoPreview(""); setPhotoRawText(""); setPhotoFile(null); setCompressedPhotoFile(null); setImportText(""); setImportUrl(""); setDraftOwner(draftScope);
+    setDraft(emptyDraft()); setTagInput(""); setEditingRecipeId(null); handlePhotoChange(null); setImportText(""); setImportUrl(""); setDraftOwner(draftScope);
     try { setDraftArchive(readDraftArchive(localStorage.getItem(draftStorageKey(draftScope)))); setDraftStorageReady(true); setDraftStorageStatus(""); }
     catch (error) { setDraftArchive([]); setDraftStorageStatus(String(error)); }
   }, [draftScope]);
@@ -1394,7 +1340,7 @@ export default function Home() {
       }
       if (controller.signal.aborted || householdSyncRef.current !== syncSession) return;
       editingRecipeBaseRef.current = null; setEditingRecipeId(null); setReturnFromSnackRecipe(false);
-      setImportMode("url"); setImportUrl(url); setImportText(""); setPhotoRawText(""); setPhotoPreview(""); setPhotoFile(null); setCompressedPhotoFile(null);
+      setImportMode("url"); setImportUrl(url); setImportText(""); handlePhotoChange(null);
       applyDraft({ ...next, sourceUrl: next.sourceUrl || url, inboxUrl: url }, !archived);
       if (archived) setTagInput(archived.tagInput);
     }
@@ -2047,7 +1993,7 @@ export default function Home() {
       });
 
       pendingSavedDraftRef.current = { id: draft.id, recipeId, scope: draftScope, deviceInboxUrl: !cloudUser ? draft.inboxUrl : undefined };
-      setImportText(""); setImportUrl(""); setPhotoRawText(""); setPhotoPreview("");
+      setImportText(""); setImportUrl(""); handlePhotoChange(null);
       applyDraft(emptyDraft());
       setEditingRecipeId(null);
       setImportMode("manual");
@@ -2279,153 +2225,56 @@ export default function Home() {
     }
   }
 
-  async function extractFromPhoto(event: FormEvent) {
-    event.preventDefault();
-    if (!photoFile) return;
-    setImportStatus("Preparing photo...");
+  async function sendPhotoToOnlineOcr() {
+    if (!currentPhoto || importStatus) return;
+    const consent = verification.enabled
+      ? "Send the preview to OCR.Space? Google Gemini will also receive the preview and extracted recipe for checking."
+      : "Send the preview to OCR.Space to read the recipe? Gemini is off.";
+    if (!window.confirm(consent)) return;
 
+    const controller = new AbortController();
+    photoRequest.current = controller;
+    setPhotoError("");
+    setImportStatus("Reading photo with OCR.Space...");
     try {
-      let prepared: Awaited<ReturnType<typeof prepareRecipePhoto>>;
-      let preprocessingWarning = "";
-
-      try {
-        prepared = await prepareRecipePhoto(photoFile, photoCropMode, photoRotation);
-      } catch (error) {
-        preprocessingWarning =
-          error instanceof Error
-            ? `${error.message} Private OCR is trying the original file instead.`
-            : "Photo preprocessing failed. Private OCR is trying the original file instead.";
-	        prepared = {
-	          file: photoFile,
-	          dataUrl: photoPreview || (await fileToDataUrl(photoFile)),
-	          cropMode: photoCropMode,
-	          rotation: normalizeRotation(photoRotation)
-	        };
-      }
-
-      setCompressedPhotoFile(prepared.file);
-      setPhotoPreview(prepared.dataUrl);
-      setImportStatus("Reading photo privately on this device...");
-
-      const { text, warning } = await recognizeRecipePhoto(prepared, photoFile, setImportStatus);
-      setPhotoRawText(cleanOcrRecipeText(text));
-      const payload = draftFromOcrText(text, photoFile.name);
-      applyDraft({
-        ...payload,
-        source: payload.source ?? photoFile.name,
-        photoDataUrl: prepared.dataUrl,
-        warnings: Array.from(
-          new Set([
-            "Browser OCR was used for this draft. Review carefully before saving.",
-            `OCR crop mode: ${photoCropMode === "whole" ? "whole recipe" : `${photoCropMode} only`}.`,
-            ...(preprocessingWarning ? [preprocessingWarning] : []),
-            ...(warning ? [warning] : []),
-            ...payload.warnings
-          ])
-        )
-      }, true);
-    } catch (error) {
-      const heicAdvice = likelyHeicPhoto(photoFile)
-        ? "This looks like an iPhone HEIC photo. Export/share it as JPEG, or use iPhone Photos > Share > Options > Most Compatible."
-        : "";
-      applyDraft({
-        ...emptyDraft(),
-        title: photoFile.name.replace(/\.[^.]+$/, ""),
-        importedFrom: "photo",
-        photoDataUrl: photoPreview,
-        warnings: [
-          error instanceof Error ? error.message : "Browser OCR could not read this photo.",
-          `Selected file: ${photoFile.name || "photo"} (${formatFileSize(photoFile.size)}${photoFile.type ? `, ${photoFile.type}` : ""}).`,
-          ...(heicAdvice ? [heicAdvice] : []),
-          "Try the free online OCR fallback or type/paste the recipe text into the review fields."
-        ]
-      }, true);
-    } finally {
-      setImportStatus("");
-    }
-  }
-
-  async function extractFromPhotoFallback() {
-    if (!photoFile) return;
-    setImportStatus("Preparing photo for free online OCR...");
-
-    try {
-      let prepared: Awaited<ReturnType<typeof prepareRecipePhoto>>;
-      let preprocessingWarning = "";
-
-      try {
-        prepared = await prepareRecipePhoto(photoFile, photoCropMode, photoRotation, 1800, 0.8);
-      } catch (error) {
-        preprocessingWarning =
-          error instanceof Error
-            ? `${error.message} Online OCR is trying the original file instead.`
-            : "Photo preprocessing failed. Online OCR is trying the original file instead.";
-        prepared = {
-          file: photoFile,
-          dataUrl: photoPreview || (await fileToDataUrl(photoFile)),
-          cropMode: photoCropMode,
-          rotation: normalizeRotation(photoRotation)
-        };
-      }
-
-      setCompressedPhotoFile(prepared.file);
-      setPhotoPreview(prepared.dataUrl);
-      setImportStatus("Sending selected crop to free online OCR...");
-
       const formData = new FormData();
       formData.append("source", "ocr-space");
-      formData.append("cropMode", photoCropMode);
-      formData.append("photo", prepared.file);
-
-      const response = await fetch("/api/import/photo", { method: "POST", body: formData });
-      const responseText = await response.text();
-      const payload = parseJsonResponse<ImportDraft | { error?: string }>(responseText, "Online OCR failed.");
-
-      if (!response.ok || ("error" in payload && payload.error)) {
-        throw new Error("error" in payload && payload.error ? payload.error : "Online OCR failed.");
+      formData.append("cropMode", currentPhoto.cropMode);
+      formData.append("photo", currentPhoto.file);
+      const response = await fetch("/api/import/photo", { method: "POST", body: formData, signal: controller.signal });
+      const payload: ImportDraft | { error: string } | null = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (!payload || !response.ok || "error" in payload) {
+        throw new Error(payload && "error" in payload ? payload.error : "Online OCR failed. Please try again.");
       }
 
-      const nextDraft = payload as ImportDraft;
-      setPhotoRawText(cleanOcrRecipeText(nextDraft.rawText || [...nextDraft.ingredients.map((ingredient) => ingredient.originalLine || ingredient.name), ...nextDraft.instructions].join("\n")));
-      applyDraft({
-        ...nextDraft,
-        photoDataUrl: prepared.dataUrl,
-	        warnings: Array.from(
-	          new Set([
-	            `Online OCR crop mode: ${photoCropMode === "whole" ? "whole recipe" : `${photoCropMode} only`}.`,
-	            ...(preprocessingWarning ? [preprocessingWarning] : []),
-	            ...nextDraft.warnings
-	          ])
-	        )
-      }, true);
+      setPhotoRawText(cleanOcrRecipeText(payload.rawText || payload.sourceText || ""));
+      applyDraft({ ...payload, importedFrom: "photo", source: currentPhoto.original.name, photoDataUrl: currentPhoto.dataUrl }, true);
     } catch (error) {
-      setImportStatus("");
-      applyDraft({
-        ...draft,
-        photoDataUrl: photoPreview,
-        warnings: Array.from(
-          new Set([
-            ...draft.warnings,
-            error instanceof Error ? error.message : "The free online OCR fallback could not read the photo."
-          ])
-        )
-      });
-      return;
+      if (!controller.signal.aborted) {
+        const message = error instanceof Error ? error.message : "Online OCR failed.";
+        setPhotoError(verification.enabled ? message + " Gemini did not run." : message);
+      }
+    } finally {
+      if (photoRequest.current === controller) {
+        photoRequest.current = null;
+        setImportStatus("");
+      }
     }
-
-    setImportStatus("");
   }
 
   function handlePhotoChange(file: File | null) {
+    if (photoRequest.current) {
+      photoRequest.current.abort();
+      photoRequest.current = null;
+      setImportStatus("");
+    }
     setPhotoFile(file);
-    setCompressedPhotoFile(null);
-    setPhotoPreview("");
+    setPhotoError("");
+    setPreparedPhoto(null);
     setPhotoRawText("");
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => setPhotoPreview(String(reader.result || ""));
-    reader.readAsDataURL(file);
+    setPhotoRotation(0);
+    setPhotoCropMode("whole");
   }
 
   function reparsePhotoRawText() {
@@ -2435,7 +2284,7 @@ export default function Home() {
     applyDraft({
       ...payload,
       source: payload.source ?? photoFile?.name ?? draft.source,
-      photoDataUrl: photoPreview || draft.photoDataUrl,
+      photoDataUrl: draft.photoDataUrl,
       warnings: Array.from(new Set(["Raw OCR text was re-parsed. Review before saving.", ...payload.warnings]))
     });
     setPhotoRawText(text);
@@ -3405,11 +3254,11 @@ export default function Home() {
             onDeleteDraft={id => {
               if (!forgetDraft(id)) return;
               if (draft.id === id) {
-                setDraft(emptyDraft()); setTagInput(""); setEditingRecipeId(null); setImportMode("manual"); setImportText(""); setImportUrl(""); setPhotoRawText(""); setPhotoPreview(""); setPhotoFile(null); setCompressedPhotoFile(null);
+                setDraft(emptyDraft()); setTagInput(""); setEditingRecipeId(null); setImportMode("manual"); setImportText(""); setImportUrl(""); handlePhotoChange(null);
                 setDraftStorageStatus("Recipe cleared; no draft retained.");
               }
             }}
-            onRestoreDraft={record => { editingRecipeBaseRef.current = record.editingBaseRecipe ?? null; setDraft(record.draft); setTagInput(record.tagInput); setEditingRecipeId(record.editingRecipeId && state.recipes.some(recipe => recipe.id === record.editingRecipeId) ? record.editingRecipeId : null); setImportMode(record.importMode); setImportText(record.importText); setImportUrl(record.importUrl); setPhotoRawText(record.photoRawText); setPhotoPreview(record.draft.photoDataUrl ?? ""); }}
+            onRestoreDraft={record => { editingRecipeBaseRef.current = record.editingBaseRecipe ?? null; setDraft(record.draft); setTagInput(record.tagInput); setEditingRecipeId(record.editingRecipeId && state.recipes.some(recipe => recipe.id === record.editingRecipeId) ? record.editingRecipeId : null); setImportMode(record.importMode); setImportText(record.importText); setImportUrl(record.importUrl); handlePhotoChange(null); setPhotoRawText(record.photoRawText); }}
             importMode={importMode}
             setImportMode={setImportMode}
             importText={importText}
@@ -3436,8 +3285,8 @@ export default function Home() {
             importStatus={importStatus}
             onExtractText={extractFromText}
             onExtractUrl={extractFromUrl}
-	            onExtractPhoto={extractFromPhoto}
-	            onExtractPhotoFallback={extractFromPhotoFallback}
+            onOnlineOcr={sendPhotoToOnlineOcr}
+            photoError={photoError}
 	            onReparsePhotoRawText={reparsePhotoRawText}
 	            onMoveOcrLineToIngredients={moveOcrLineToIngredients}
 	            onMoveOcrLineToMethod={moveOcrLineToMethod}
@@ -5360,8 +5209,8 @@ function AddRecipeView({
   importStatus,
   onExtractText,
   onExtractUrl,
-  onExtractPhoto,
-  onExtractPhotoFallback,
+  onOnlineOcr,
+  photoError,
   onReparsePhotoRawText,
   onMoveOcrLineToIngredients,
   onMoveOcrLineToMethod,
@@ -5411,8 +5260,8 @@ function AddRecipeView({
   importStatus: string;
   onExtractText: (event: FormEvent) => void;
   onExtractUrl: (event: FormEvent) => void;
-  onExtractPhoto: (event: FormEvent) => void;
-  onExtractPhotoFallback: () => void;
+  onOnlineOcr: () => void;
+  photoError: string;
   onReparsePhotoRawText: () => void;
   onMoveOcrLineToIngredients: (line: string) => void;
   onMoveOcrLineToMethod: (line: string) => void;
@@ -5428,6 +5277,13 @@ function AddRecipeView({
 }) {
   const [mealImageStatus, setMealImageStatus] = useState("");
   const [photoPasteStatus, setPhotoPasteStatus] = useState("");
+  const previewingDraft = draft.importedFrom === "photo" && Boolean(photoPreview) && photoPreview === draft.photoDataUrl;
+  const readingPhoto = Boolean(importStatus) || (previewingDraft && verification.pending);
+  function choosePhoto(file?: File) {
+    if (!file || readingPhoto) return;
+    setPhotoPasteStatus("");
+    onPhotoChange(file);
+  }
   async function pasteRecipePhoto() {
     try {
       if (!navigator.clipboard?.read) throw new Error("Use keyboard paste or choose a photo in this browser.");
@@ -5447,6 +5303,14 @@ function AddRecipeView({
   const [confirmSave, setConfirmSave] = useState(false);
   const visibleWarnings = actionableImportWarnings(draft.warnings);
   const manualEntry = !editingRecipeId && draft.importedFrom === "manual";
+  const showPhotoCheck = importMode === "photo" && previewingDraft && !reviewingBatch;
+  const checkButton = verification.enabled && !verification.pending && !editingRecipeId && !manualEntry && !draft.verification &&
+    (draft.sourceText || draft.rawText || draft.photoDataUrl) && (
+      <button className="icon-text-button" type="button" disabled={Boolean(importStatus)}
+        onClick={() => void verification.check(draft, true)}>
+        <RefreshCw size={16} />{verification.message ? "Retry Gemini" : "Check with Gemini"}
+      </button>
+    );
   const checks = reviewRecipe({ ...draft, ingredients: draft.ingredients.map(row => ({
     ...row, measurementSystem: measurementSystem ?? row.measurementSystem,
     shoppingIncluded: ingredientIncludedInShopping(row, excludedShoppingIngredients)
@@ -5583,58 +5447,64 @@ function AddRecipeView({
         )}
 
         {importMode === "photo" && (
-          <form className="import-box" onSubmit={onExtractPhoto} onPaste={event => {
-            const item = Array.from(event.clipboardData.items).find(item => item.type.startsWith("image/"));
-            const file = item?.getAsFile();
-            if (file) { event.preventDefault(); onPhotoChange(file); setPhotoPasteStatus(""); }
-          }}>
-            <button className="icon-text-button" type="button" disabled={Boolean(importStatus)} onClick={() => void pasteRecipePhoto()}><Clipboard size={18} />Paste recipe image</button>
+          <div className="import-box" role="group" aria-label="Recipe photo"
+            onDragOver={event => event.preventDefault()}
+            onDrop={event => { event.preventDefault(); choosePhoto(event.dataTransfer.files[0]); }}
+            onPaste={event => {
+              const file = Array.from(event.clipboardData.files).find(f => f.type.startsWith("image/") || likelyHeicPhoto(f));
+              if (file) { event.preventDefault(); choosePhoto(file); }
+            }}>
+            <button className="icon-text-button" type="button" disabled={readingPhoto} onClick={() => void pasteRecipePhoto()}><Clipboard size={18} />Paste recipe image</button>
             {photoPasteStatus && <p role="status">{photoPasteStatus}</p>}
             <div className="photo-actions">
               <label className="photo-choice">
                 <Camera size={22} />
                 <span>Take photo</span>
-                <input type="file" accept="image/*,.heic,.heif" capture="environment" onChange={(event) => onPhotoChange(event.target.files?.[0] ?? null)} />
+                <input type="file" accept={photoFormats} capture="environment" disabled={readingPhoto}
+                  onChange={event => { choosePhoto(event.target.files?.[0]); event.target.value = ""; }} />
               </label>
               <label className="photo-choice">
                 <ImagePlus size={22} />
                 <span>Choose photo</span>
-                <input type="file" accept="image/*,.heic,.heif" onChange={(event) => onPhotoChange(event.target.files?.[0] ?? null)} />
+                <input type="file" accept={photoFormats} disabled={readingPhoto}
+                  onChange={event => { choosePhoto(event.target.files?.[0]); event.target.value = ""; }} />
               </label>
             </div>
             <div className="photo-controls">
               <label>
                 <Crop size={16} />
                 Crop
-                <select value={photoCropMode} onChange={(event) => setPhotoCropMode(event.target.value as PhotoCropMode)}>
+                <select value={photoCropMode} disabled={readingPhoto || !photoFile} onChange={(event) => setPhotoCropMode(event.target.value as PhotoCropMode)}>
                   <option value="whole">Whole recipe</option>
                   <option value="ingredients">Ingredients only</option>
                   <option value="method">Method only</option>
                 </select>
               </label>
-              <button className="icon-text-button" type="button" onClick={() => setPhotoRotation((current) => normalizeRotation(current + 90))}>
+              <button className="icon-text-button" type="button" disabled={readingPhoto || !photoFile} onClick={() => setPhotoRotation((current) => normalizeRotation(current + 90))}>
                 <RotateCw size={18} />
                 Rotate {photoRotation ? `${photoRotation}°` : ""}
               </button>
             </div>
             {photoFile && <span className="selected-photo-name">{photoFile.name}</span>}
             {photoPreview && <img className="photo-preview" src={photoPreview} alt="Recipe import preview" />}
-            {importStatus && <span className="ocr-status">{importStatus}</span>}
-            <button className="primary-button" type="submit" disabled={!photoFile || Boolean(importStatus)}>
-              {importStatus ? <Loader2 className="spin" size={18} /> : <Eye size={18} />}
-              {verification.enabled ? "Read photo and check with Gemini" : "Read photo privately"}
-            </button>
-            <button className="icon-text-button" type="button" onClick={onExtractPhotoFallback} disabled={!photoFile || Boolean(importStatus)}>
-              <Sparkles size={18} />
-              Try free online OCR
-            </button>
+            {photoError && <small role="alert">{photoError}</small>}
+            {photoFile && !photoPreview && !photoError && <small role="status">Preparing preview...</small>}
+            {photoFile && <button className="primary-button" type="button" onClick={onOnlineOcr} disabled={!photoPreview || readingPhoto}>
+              {readingPhoto ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
+              {verification.enabled ? "Online OCR + Gemini" : "Use free online OCR"}
+            </button>}
+            {importStatus ? <span className="ocr-status" role="status">{importStatus}</span>
+              : !photoError && previewingDraft && (verification.message || draft.verification) ?
+                <span className="ocr-status" role="status">{verification.message || (draft.verification?.uncertain ? "Gemini was unsure. Check against the original." : "Gemini checked")}</span>
+              : !verification.enabled && <small>{verification.available ? "Gemini checks are off." : "Gemini checks are unavailable for this session."}</small>}
+            {showPhotoCheck && checkButton}
             {photoRawText && (
               <div className="ocr-review-tools">
                 <label>
                   Raw OCR text
                   <textarea value={photoRawText} onChange={(event) => setPhotoRawText(event.target.value)} rows={7} />
                 </label>
-                <button className="icon-text-button" type="button" onClick={onReparsePhotoRawText}>
+                <button className="icon-text-button" type="button" disabled={readingPhoto} onClick={onReparsePhotoRawText}>
                   <RefreshCw size={17} />
                   Re-parse text
                 </button>
@@ -5655,7 +5525,7 @@ function AddRecipeView({
                 </div>
               </div>
             )}
-          </form>
+          </div>
         )}
         </>}
         <section className="recipe-source-preview" aria-label="Original recipe source">
@@ -5693,13 +5563,7 @@ function AddRecipeView({
 
         <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} {draft.ingredients.length === 1 ? "ingredient" : "ingredients"}{issues.length > 0 && ` · ${issues.length} ${issues.length === 1 ? "check" : "checks"}`}</strong><small>{draftStorageStatus}</small></div>
         {(verification.message || draft.verification) && <VerificationSummary draft={draft} message={verification.message} setDraft={setDraft} />}
-        {verification.enabled && !verification.pending && !editingRecipeId && !manualEntry && !draft.verification &&
-          (draft.sourceText || draft.rawText || draft.photoDataUrl) && (
-            <button className="icon-text-button" type="button" disabled={Boolean(importStatus)}
-              onClick={() => void verification.check(draft, true)}>
-              <RefreshCw size={16} />{verification.message ? "Retry Gemini" : "Check with Gemini"}
-            </button>
-          )}
+        {!showPhotoCheck && checkButton}
         {(issues.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(issues, true)}><Check size={16} />Mark all review notes checked</button>}
         {issues.length > 0 && <details className="recipe-issues" open={issues.some(issue => issue.blocking) || undefined}><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
 
@@ -5809,7 +5673,7 @@ function AddRecipeView({
                 Choose image
                 <input
                   type="file"
-                  accept="image/*,.heic,.heif"
+                  accept={photoFormats}
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (file) void useMealImage(file);
