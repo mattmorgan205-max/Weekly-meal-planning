@@ -5435,17 +5435,35 @@ function AddRecipeView({
       setPhotoPasteStatus("No image was found on the clipboard.");
     } catch (error) { setPhotoPasteStatus(error instanceof Error ? error.message : "Unable to paste image. Choose a photo instead."); }
   }
-  const [ingredientFilter, setIngredientFilter] = useState<"all" | "needs-review" | "reviewed">(editingRecipeId ? "all" : "needs-review");
+  const [saveAttempted, setSaveAttempted] = useState(false);
+  const [editingShoppingName, setEditingShoppingName] = useState<string | null>(null);
   const [confirmSave, setConfirmSave] = useState(false);
   const visibleWarnings = actionableImportWarnings(draft.warnings);
-  const issues = reviewRecipe({ ...draft, ingredients: draft.ingredients.map(row => ({ ...row, measurementSystem: measurementSystem ?? row.measurementSystem })) }, recipes, editingRecipeId);
+  const manualEntry = !editingRecipeId && draft.importedFrom === "manual";
+  const checks = reviewRecipe({ ...draft, ingredients: draft.ingredients.map(row => ({
+    ...row, measurementSystem: measurementSystem ?? row.measurementSystem,
+    shoppingIncluded: ingredientIncludedInShopping(row, excludedShoppingIngredients)
+  })) }, recipes, editingRecipeId);
+  const issues = manualEntry && !saveAttempted
+    ? checks.filter(issue => !["title", "ingredients", "method"].includes(issue.key) && !issue.key.endsWith(":name"))
+    : checks;
   const flagged = new Set(issues.flatMap(issue => issue.ingredientId ? [issue.ingredientId] : []));
+  const initialFilter = !manualEntry && !editingRecipeId && flagged.size ? "needs-review" : "all";
+  const [ingredientFilter, setIngredientFilter] = useState<"all" | "needs-review" | "reviewed">(initialFilter);
   const reviewedCount = draft.ingredients.filter(ingredient => ingredient.reviewed).length;
   function acknowledgeChecks(checks: ReviewIssue[], clearWarnings = false) {
     setDraft(current => ({ ...current, warnings: clearWarnings ? [] : current.warnings,
       reviewAcknowledgements: acknowledgeReviewIssues({ ...current, ingredients: current.ingredients.map(row => ({ ...row, measurementSystem: measurementSystem ?? row.measurementSystem })) }, checks).reviewAcknowledgements }));
   }
-  useEffect(() => { setIngredientFilter(editingRecipeId ? "all" : "needs-review"); setConfirmSave(false); }, [draft.id, editingRecipeId]);
+  useEffect(() => {
+    setIngredientFilter(initialFilter);
+    setConfirmSave(false);
+    setSaveAttempted(false);
+    setEditingShoppingName(null);
+  }, [draft.id, editingRecipeId]);
+  useEffect(() => {
+    if (!flagged.size && ingredientFilter === "needs-review") setIngredientFilter("all");
+  }, [flagged.size, ingredientFilter]);
   const mealImagePreview = draft.mealImageUrl ?? (draft.mealImagePath ? storedMealImageUrl : undefined);
   const ocrLines = photoRawText
     .split(/\r?\n/)
@@ -5648,7 +5666,12 @@ function AddRecipeView({
           </label>
           <button
             className="primary-button"
-            onClick={() => issues.length || visibleWarnings.length ? setConfirmSave(true) : void onSaveDraft()}
+            onClick={() => {
+              setSaveAttempted(true);
+              if (checks.some(issue => issue.blocking)) { setIngredientFilter("all"); return; }
+              if (checks.length || visibleWarnings.length) setConfirmSave(true);
+              else void onSaveDraft();
+            }}
             disabled={Boolean(importStatus) || issues.some(issue => issue.blocking)}
           >
             {importStatus === "Saving recipe..." ? <Loader2 className="spin" size={18} /> : <Check size={18} />}
@@ -5657,7 +5680,7 @@ function AddRecipeView({
           {!reviewingBatch && <button type="button" className="icon-text-button danger" title="Discard this recipe draft without saving a recipe" disabled={Boolean(importStatus)} onClick={() => onDeleteDraft(draft.id)}><Trash2 size={16} />Clear recipe</button>}
         </div>
 
-        <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} ingredients · {issues.length} checks</strong><small>{draftStorageStatus}</small></div>
+        <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} {draft.ingredients.length === 1 ? "ingredient" : "ingredients"}{issues.length > 0 && ` · ${issues.length} ${issues.length === 1 ? "check" : "checks"}`}</strong><small>{draftStorageStatus}</small></div>
         {(issues.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(issues, true)}><Check size={16} />Mark all review notes checked</button>}
         {issues.length > 0 && <details className="recipe-issues" open={issues.some(issue => issue.blocking) || undefined}><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
 
@@ -5850,10 +5873,9 @@ function AddRecipeView({
           <datalist id="ingredient-choice-groups">{[...new Set(draft.ingredients.flatMap(row => row.role === "optional" && row.choiceGroup ? [row.choiceGroup] : []))].map(group => <option key={group} value={group} />)}</datalist>
           <div className="ingredient-review-filters" role="group" aria-label="Ingredient review filter">
             <button type="button" aria-pressed={ingredientFilter === "all"} onClick={() => setIngredientFilter("all")}>All ingredients ({draft.ingredients.length})</button>
-            <button type="button" aria-pressed={ingredientFilter === "needs-review"} onClick={() => setIngredientFilter("needs-review")}>Needs checking ({flagged.size})</button>
+            <button type="button" disabled={!flagged.size} aria-pressed={ingredientFilter === "needs-review"} onClick={() => setIngredientFilter("needs-review")}>Needs checking ({flagged.size})</button>
             <button type="button" aria-pressed={ingredientFilter === "reviewed"} onClick={() => setIngredientFilter("reviewed")}><Check size={14} />Reviewed ({reviewedCount})</button>
           </div>
-          {ingredientFilter === "needs-review" && !flagged.size && <p>No ingredient checks outstanding.</p>}
           {ingredientFilter === "reviewed" && !reviewedCount && <p>No ingredients marked as reviewed yet.</p>}
           <div className="ingredient-editor">
 	            {draft.ingredients.map((ingredient) => {
@@ -5869,7 +5891,7 @@ function AddRecipeView({
 	                className={classNames("ingredient-row", flagged.has(ingredient.id) && "needs-review", ingredient.reviewed && "is-reviewed")}
 	                key={ingredient.id}
                     id={`ingredient-${ingredient.id}`}
-                    hidden={ingredientFilter === "needs-review" ? !flagged.has(ingredient.id) : ingredientFilter === "reviewed" && !ingredient.reviewed}
+                    hidden={ingredientFilter === "needs-review" ? !flagged.has(ingredient.id) && editingShoppingName !== ingredient.id : ingredientFilter === "reviewed" && !ingredient.reviewed}
 	              >
 	                <input
 	                  aria-label="Quantity"
@@ -5910,6 +5932,7 @@ function AddRecipeView({
 	                />
 	                <select
 	                  aria-label="Category"
+                      data-review={reviewFields.has("category") || undefined}
 	                  value={ingredient.category}
 	                  onChange={(event) => onUpdateIngredient(ingredient.id, { category: event.target.value as GroceryCategory, needsReview: false })}
 	                >
@@ -5930,7 +5953,11 @@ function AddRecipeView({
                       list={`shopping-names-${ingredient.id}`}
                       value={shoppingName}
                       onChange={event => onUpdateIngredient(ingredient.id, { canonicalName: event.target.value, needsReview: false })}
-                      onBlur={event => onRememberShoppingName(ingredient.name, event.target.value)}
+                      onFocus={() => setEditingShoppingName(ingredient.id)}
+                      onBlur={event => {
+                        setEditingShoppingName(null);
+                        onRememberShoppingName(ingredient.name, event.target.value);
+                      }}
                       placeholder={suggestedShoppingName || "shopping name"}
                     />
                     <datalist id={`shopping-names-${ingredient.id}`}>

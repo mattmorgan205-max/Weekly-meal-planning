@@ -682,7 +682,7 @@ const ingredientCleanupWords =
   /\b(sliced|chopped|diced|cubed|shredded|large|small|medium|optional|roughly|finely|peeled|crushed|grated|drained|rinsed|freshly|halved|quartered|thinly|thickly|washed|trimmed|deseeded|seeded|softened|melted|divided)\b/g;
 const ingredientContainerWords =
   /\b(?:bunch(?:es)?|pack(?:s|ets)?|packet(?:s)?|can(?:s)?|tin(?:s)?|jar(?:s)?|bottle(?:s)?|bag(?:s)?|box(?:es)?|head(?:s)?|stalk(?:s)?|sprig(?:s)?|handful(?:s)?|clove(?:s)?|slice(?:s)?|fillet(?:s)?|bulb(?:s)?|sheet(?:s)?|pinch(?:es)?|piece(?:s)?|item(?:s)?)\b(?:\s+of\b)?/g;
-const ingredientAmountWords = /\b(?:a|an|one|some|half|quarter|third|dozen|remaining|leftover|approximately|approx|about)\b/g;
+const ingredientAmountWords = /\b(?:a|an|one|some|half(?![- ]fat)|quarter|third|dozen|remaining|leftover|approximately|approx|about)\b/g;
 const ingredientMeasureWords =
   /\b(?:kg|kilograms?|g|grams?|ml|millilit(?:re|er)s?|l|lit(?:re|er)s?|oz|ounces?|lb|lbs|pounds?|tsp|teaspoons?|tbsp|tablespoons?|cups?)\b/g;
 const preservedCoreIngredientPhrases: Array<{ pattern: RegExp; token: string; value: string }> = [
@@ -852,13 +852,27 @@ export function normalizeIngredientName(name: string) {
     .toLowerCase()
     .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     // Strip preparation/serving clauses before punctuation loses their boundaries.
+    .replace(/\s*\(from method\)$/g, " ")
+    .replace(/\bplus (?:a (?:little|bit) )?more (?:for|to)\b.*$/g, " ")
+    .replace(/\b(?:for (?:drizzling|scattering|sprinkling|decoration|frying|roasting)|as (?:a )?garnish)\b.*$/g, " ")
+    .replace(/[,;]\s*(?:juice|zest|leaves?|seeds?) only\s*$/g, " ")
+    .replace(/[,;]\s*(?:stone removed,? (?:and )?flesh scooped out|leaves and stalks separated|pressed)\s*$/g, " ")
+    .replace(/\b(?:lengthways|lengthwise|crosswise)\b/g, " ")
+    .replace(/\b(stock|broth)\b\s*,?\s+made up\b.*/g, "$1")
+    .replace(/\b(cornflour|cornstarch)\s*,?\s+mixed with (?:a little |some )?(?:\d+\s*(?:ml|tbsp|tsp) (?:of )?)?(?:cold )?water\b.*$/g, "$1")
+    .replace(/\b(lemons?|limes?|oranges?)\s*,?\s+(?:zest(?: finely)? grated|zested)(?:,? (?:and )?juice(?:d| reserved)?)?\b/g, "$1")
+    .replace(/[,;]\s*(?:very )?ripe,?\s+(?=mashed)/g, " ")
+    .replace(/[,;]\s*(?:roughly |lightly )?mashed(?: with a fork)?\s*$/g, " ")
+    .replace(/\bmashed with a fork\b/g, " ")
+    .replace(/\b(?:seeds?|(?:tough )?(?:stalks?|stems?)|skin|pips?|cores?|stones?|(?:pin )?bones?) (?:removed|discarded|scooped out)\b/g, " ")
+    .replace(/\b(?:bashed|crumbled|torn|cored|juiced|zested)\b/g, " ")
+    .replace(/[,;]\s*(?:reserving|reserve) (?:the |some of the )?(?:liquid|juice|oil)\b.*$/g, " ")
     .replace(/\b(?:plus extra|extra (?:for|to)|to serve|for serving|to garnish|for garnishing|for greasing|for dusting|for brushing|for the (?:topping|garnish))\b.*$/g, " ")
     .replace(/\b(?:shop[- ]bought|store[- ]bought|homemade)\s+or\s+(?:see|use|make)\b.*$/g, " ")
     .replace(/\b(?:see (?:below|above|note|page|recipe)|according to (?:pack|packet))\b.*$/g, " ")
     .replace(/\bcut into\b.*$/g, " ")
     .replace(/\b(?:lightly|well)?\s*(?:beaten|whisked)\b/g, " ")
     .replace(/\b(?:at )?room temperature\b|\b(?:thawed|defrosted)\b/g, " ")
-    .replace(/\b(?:seeds?|stalks?|stems?|skin) (?:removed|discarded)\b/g, " ")
     .replace(/\b(?:zested and juiced|zest and juice(?: of half)?|leaves picked|patted dry)\b/g, " ")
     .replace(/\b(?:shop[- ]bought|store[- ]bought)\b/g, " ")
     .replace(/\s+[-–—]\s*(?=$|[,;)])/g, " ")
@@ -885,7 +899,7 @@ export function normalizeIngredientName(name: string) {
     normalized = normalized.replace(token, value);
   });
 
-  return normalized.replace(/\s+/g, " ").trim();
+  return normalized.replace(/^of\s+/, "").replace(/\s+/g, " ").trim();
 }
 
 export function normalizeIngredientAliasKey(name: string) {
@@ -950,11 +964,13 @@ function singularizeIngredientName(name: string) {
   });
 
   const singularized = normalized
+    .replace(/\b([a-z]*berr|cherr)ies\b/g, "$1y")
+    .replace(/\bchillies\b/g, "chilli")
     .replace(/\b(tomatoes)\b/g, "tomato")
     .replace(/\b(potatoes)\b/g, "potato")
     .replace(/\b(leaves)\b/g, "leaf")
     .replace(/\b(cloves)\b/g, "clove")
-    .replace(/\b([a-z]{4,})s\b/g, "$1")
+    .replace(/\b([a-z]{4,})s\b/g, (word, stem: string) => /[su]$/.test(stem) ? word : stem)
     .trim();
 
   return Object.entries(preservedPhrases).reduce((value, [token, phrase]) => value.replace(new RegExp(token, "g"), phrase), singularized);
@@ -967,7 +983,9 @@ export function validateIngredientLine(line: string, strict = false) {
   if (!cleaned) reasons.push("Blank line");
   if (cleaned.length > 170) reasons.push("Too long to be a normal ingredient line");
   if (!/[a-zA-Z]/.test(cleaned)) reasons.push("No ingredient name found");
-  if (ingredientRejectPatterns.some((pattern) => pattern.test(cleaned))) reasons.push("Looks like page text rather than an ingredient");
+  // These product descriptions aren't Pinterest controls or nutrition panels.
+  const pageText = cleaned.replace(/\b(?:pin bones?|(?:full|low|half|reduced|non|zero)[- ](?:fat|sodium)|fat[- ]free|high[- ]protein)\b/gi, " ");
+  if (ingredientRejectPatterns.some((pattern) => pattern.test(pageText))) reasons.push("Looks like page text rather than an ingredient");
   if (/^[A-Z\s]{3,}$/.test(cleaned) && cleaned.split(/\s+/).length <= 4) reasons.push("Looks like a heading");
 
   const hasQuantityOrUnit = /^[-*•]?\s*(\d|[¼½¾⅓⅔⅛⅜⅝⅞])/.test(cleaned) || new RegExp(`\\b(${Object.keys(unitAliases).join("|")})\\b`, "i").test(cleaned);
@@ -1176,7 +1194,17 @@ export function inferCategory(name: string): GroceryCategory {
   const canonical = canonicalizeIngredientName(name).canonicalName;
   const searchable = `${normal} ${canonical}`;
 
-  if (/\b(chicken|duck|beef|pork|fish|salmon|tuna|prawn|shrimp|turkey|bacon|sausage|lamb|ham|steak|mince)\b/.test(searchable)) {
+  // Product type takes precedence over flavour: fish sauce isn't fresh fish.
+  if (/\b(frozen|ice cream)\b/.test(searchable)) return "Frozen";
+  if (/\b(stock|broth|bouillon|pesto|chutney|tahini|syrup|harissa|worcestershire|creamed coconut|coconut cream|cream of tartar)\b/.test(searchable)
+    || /\b(?:peanut|almond|cashew|nut|sunflower seed) butter\b|\bbutter beans?\b/.test(searchable)
+    || /\b(?:fish|oyster|soy|hoisin|bbq|barbecue|chilli|chili|tomato|pasta) sauce\b/.test(searchable)
+    || /\b(?:tamarind|curry|korma|chilli|ginger|garlic) paste\b/.test(searchable)
+    || /\b(?:chilli|chili|garlic|olive|sesame|basil) oil\b|\b(?:red|white) wine\b/.test(searchable)) return "Pantry";
+  if (/\b(fresh (?:basil|mint|thyme|dill|rosemary|sage|oregano|chillies|chilli)|(?:red|green) chill(?:i|ies)|green beans?|fresh peas)\b/.test(searchable) && !/\b(flakes?|powder|dried|ground)\b/.test(searchable)) return "Produce";
+  if (/\b(?:garlic powder|onion powder|(?:ground|dried) (?:ginger|coriander|mint|rosemary|marjoram|sage|parsley|garlic|dill)|(?:coriander|fennel|mustard) seeds?|garam masala|ras el hanout|turmeric|seasoning|nutmeg)\b/.test(searchable)) return "Spices";
+
+  if (/\b(chicken|duck|beef|pork|fish|salmon|tuna|prawn|shrimp|turkey|bacon|sausage|lamb|ham|steak|mince|cod|haddock|trout|chorizo|pancetta|salami|mackerel|sea bass)\b/.test(searchable)) {
     return "Meat & Fish";
   }
 
@@ -1184,15 +1212,15 @@ export function inferCategory(name: string): GroceryCategory {
     return "Pantry";
   }
 
-  if (/\b(milk|cheese|yogurt|yoghurt|butter|cream|egg|parmesan|cheddar|mozzarella|custard)\b/.test(searchable)) {
+  if (/\b(milk|cheese|yogurt|yoghurt|butter|cream|egg|parmesan|cheddar|mozzarella|custard|feta|ricotta|halloumi|paneer|creme fraiche|mascarpone)\b/.test(searchable)) {
     return "Dairy & Eggs";
   }
 
-  if (/\b(bread|bagel|wrap|tortilla|bun|bread rolls?|pitta|pita|crumpet|croissant|muffin|cake|bap)\b/.test(searchable)) {
+  if (/\b(bread|flatbread|naan|paratha|bagel|wrap|tortilla|buns?|bread rolls?|pitta|pita|crumpet|croissant|muffin|cake|bap)\b/.test(searchable)) {
     return "Bakery";
   }
 
-  if (/\b(peas|frozen spinach|frozen|ice cream)\b/.test(searchable)) {
+  if (/\bpeas\b/.test(searchable)) {
     return "Frozen";
   }
 
@@ -1204,6 +1232,8 @@ export function inferCategory(name: string): GroceryCategory {
     return "Pantry";
   }
 
+  if (/\b(chickpeas?|tagliatelle|lasagne|fusilli|spaghetti|penne|orzo|couscous|quinoa|barley|cornflour|cornstarch|oats|capers?|olives?|nuts|(?:pumpkin|sesame|sunflower) seeds?)\b/.test(searchable)) return "Pantry";
+  if (/\b(spinach|kale|shallot|tomatoes|mint|sage|rosemary|dill|raspberry|strawberry|blueberry|blackberry|pomegranate|mango|kiwi|asparagus|salad|vegetable|chinese leaf)\b/.test(searchable) && !/\b(oil|dried)\b/.test(searchable)) return "Produce";
   if (
     /\b(onion|garlic|tomato|pepper|carrot|potato|lettuce|lemon|lime|apple|banana|mushroom|broccoli|courgette|zucchini|avocado|herb|coriander|cilantro|parsley|ginger|orange|pear|grape|berry|berries|cucumber|celery|leek|cabbage|cauliflower|sweetcorn|aubergine|eggplant|squash)\b/.test(
       searchable

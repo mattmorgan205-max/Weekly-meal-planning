@@ -1,4 +1,4 @@
-import { canonicalizeIngredientName, normalizeUnit, type ImportDraft, type Ingredient, type Recipe } from "./domain";
+import { canonicalizeIngredientName, inferCategory, ingredientIncludedInShopping, normalizeUnit, type ImportDraft, type Ingredient, type Recipe } from "./domain";
 
 export type ReviewIssue = { key: string; message: string; ingredientId?: string; blocking?: boolean };
 const genericImportWarnings = new Set([
@@ -17,6 +17,8 @@ export function reviewIssueSignature(draft: ImportDraft, issue: ReviewIssue) {
   const method = draft.instructions.map(step => step.trim()).filter(Boolean);
   if (issue.ingredientId) {
     const row = draft.ingredients.find(row => row.id === issue.ingredientId);
+    if (issue.key.endsWith(":category")) return JSON.stringify([issue.message, row?.category, row?.canonicalName, row?.name]);
+    if (issue.key.endsWith(":matching")) return JSON.stringify([issue.message, row?.canonicalName, row?.name]);
     return JSON.stringify([issue.message, row && [row.name.trim(), row.quantity, normalizeUnit(row.unit),
       canonicalizeIngredientName(row.canonicalName || row.name).canonicalName, row.packSize, row.packUnit,
       row.measurementSystem, row.weightBasis, row.originalLine, Boolean(row.needsReview)]]);
@@ -42,6 +44,7 @@ export function ingredientReviewFields(issues: ReviewIssue[], id: string) {
     if (["measure", "extraction"].includes(key!)) fields.add("unit");
     if (["name", "extraction", "choice"].includes(key!)) fields.add("name");
     if (key === "matching" || issue.key.startsWith("repeat:")) fields.add("shoppingName");
+    if (key === "category") fields.add("category");
     if (["pack", "drained"].includes(key!)) fields.add("pack");
   }
   return fields;
@@ -53,6 +56,20 @@ export function ingredientIssues(ingredient: Ingredient): ReviewIssue[] {
   if (ingredient.quantity !== undefined && (!Number.isFinite(ingredient.quantity) || ingredient.quantity < 0)) add("quantity", "Quantity must be a non-negative number.", true);
   if (ingredient.packSize !== undefined && (!Number.isFinite(ingredient.packSize) || ingredient.packSize <= 0 || !ingredient.packUnit)) add("pack", "Enter a positive pack size and its unit.", true);
   if (ingredient.reviewed || issues.length) return issues;
+  if (ingredient.originalLine && ingredientIncludedInShopping(ingredient)) {
+    const shoppingName = ingredient.canonicalName ?? canonicalizeIngredientName(ingredient.name).canonicalName;
+    // Flag uncertain leftovers instead of silently cutting off possible product details.
+    if (!shoppingName.trim() || shoppingName === "other"
+      || /\b(?:reserved?|discard(?:ed)?|reserving|scooped|separated|removed?|discarding|drizzling|scattering|serving|bashed|beaten|roughly|finely|preferably|instructions?|according|plus|garnish)\b/i.test(shoppingName)
+      || /\b(?:if (?:needed|using|you)|as (?:needed|required)|to (?:serve|make|taste|finish)|check (?:it|the)|set aside|soaked overnight|keep (?:the|half)|made up|with a fork)\b/i.test(shoppingName)
+      || shoppingName.trim().split(/\s+/).length >= 8) {
+      add("matching", "Check the shopping name for preparation notes.");
+    }
+    const expected = inferCategory(ingredient.name);
+    if (ingredient.category === "Other" || (ingredient.reviewed !== false && expected !== "Other" && ingredient.category !== expected)) {
+      add("category", expected === "Other" ? "Choose a shopping category or keep Other." : "Check the shopping category. Suggested: " + expected + ".");
+    }
+  }
   if (/\d\s*[-–]\s*\d/.test(ingredient.originalLine ?? "")) add("choice", "Check which amount to use for this quantity range.");
   else if (ingredient.confidence === "low" && ingredient.originalLine && /\d/.test(ingredient.originalLine)) add("extraction", "Check the extracted amount against the source.");
   else if (ingredient.reviewed === false && ingredient.needsReview) add("manual", "Marked for review.");

@@ -9,6 +9,50 @@ import { canonicalizeIngredientName, completedTotalMinutes, draftToRecipe, gener
 import { acknowledgeReviewIssues, draftStorageKey, ingredientIssues, ingredientReviewFields, readDraftArchive, reviewRecipe, upsertDraftArchive, type SavedRecipeDraft } from "../lib/recipe-review";
 
 const draft = () => parseRecipeText("Test soup\nServes 4\nIngredients\n500g carrots\nMethod\nRoast until tender.", "paste");
+test("shopping names and categories keep the product, not preparation or flavour keywords", () => {
+  const examples = [
+    ["500ml chicken stock, made up according to packet instructions", "chicken stock", "Pantry"],
+    ["2 tbsp fish sauce", "fish sauce", "Pantry"],
+    ["1 tbsp peanut butter", "peanut butter", "Pantry"],
+    ["2 tbsp sundried tomato pesto", "sundried tomato pesto", "Pantry"],
+    ["1 tin chopped tomatoes", "chopped tomatoes", "Pantry"],
+    ["2 lemons, zest finely grated and juice reserved", "lemon", "Produce"],
+    ["1 red chilli, deseeded and finely chopped", "red chilli", "Produce"],
+    ["1 tsp red chilli flakes", "red chilli flake", "Spices"],
+    ["30g fresh basil, leaves picked and stalks discarded", "fresh basil", "Produce"],
+    ["100g feta, crumbled", "feta", "Dairy & Eggs"],
+    ["1 cucumber, seeds scooped out", "cucumber", "Produce"],
+    ["2 bananas, very ripe, mashed with a fork", "banana", "Produce"],
+    ["150g frozen raspberries", "frozen raspberry", "Frozen"],
+    ["2 skinless salmon fillets, pin bones removed", "skinless salmon", "Meat & Fish"],
+    ["150g low-fat crème fraîche", "low-fat creme fraiche", "Dairy & Eggs"],
+    ["1 tbsp honey, plus a little more for drizzling", "honey", "Pantry"],
+  ];
+  const source = ["Test ingredients", "Serves 4", "Ingredients", ...examples.map(([line]) => line), "Method", "Combine ingredients."].join("\n");
+  for (const mode of ["url", "paste", "photo"] as const) {
+    const result = parseRecipeText(source, mode);
+    assert.deepEqual(result.ingredients.map(i => [i.originalLine, i.canonicalName, i.category]), examples);
+    assert.deepEqual(reviewRecipe(result), []);
+  }
+});
+
+test("uncertain shopping fields are highlighted, correctable and dismissible without blocking", () => {
+  const sauce = parseIngredientLine("2 tbsp soy sauce, preferably low sodium");
+  const unknown = parseIngredientLine("100g mystery greens");
+  const source = { ...draft(), ingredients: [sauce, unknown, parseIngredientLine("50ml boiling water")] };
+  const issues = reviewRecipe(source);
+  assert.equal(issues.length, 2);
+  assert.deepEqual([...ingredientReviewFields(issues, sauce.id)], ["shoppingName"]);
+  assert.deepEqual([...ingredientReviewFields(issues, unknown.id)], ["category"]);
+  assert.deepEqual(reviewRecipe(acknowledgeReviewIssues(source, issues)), []);
+  assert.deepEqual(ingredientIssues({ ...unknown, shoppingIncluded: false }), []);
+  assert.deepEqual(ingredientIssues({ ...sauce, reviewed: true }), []);
+  assert.deepEqual(ingredientIssues({ ...sauce, canonicalName: "low sodium soy sauce" }), []);
+  assert.deepEqual(ingredientIssues({ ...unknown, category: "Produce" }), []);
+  const mismatch = { ...parseIngredientLine("2 tbsp fish sauce"), category: "Meat & Fish" as const };
+  assert.ok(ingredientReviewFields(ingredientIssues(mismatch), mismatch.id).has("category"));
+});
+
 test("saved options upgrade preserves edits, shopping overrides and IDs on every device", () => {
   const primary: Ingredient = { ...parseIngredientLine("400g chicken or tofu"), quantity: 350,
     canonicalName: "free range chicken", category: "Other", reviewed: true, shoppingIncluded: false, note: "use leftovers" };
