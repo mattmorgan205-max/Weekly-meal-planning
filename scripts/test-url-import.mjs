@@ -27,6 +27,8 @@ assert.deepEqual(draft.instructions, ["Chop carrots.", "Simmer."]);
 assert.equal(draft.prepMinutes, 15);
 assert.equal(draft.cookMinutes, 80);
 assert.equal(draft.totalMinutes, 95);
+assert.match(draft.sourceText, /Total: PT1H35M/);
+assert.match(draft.sourceText, /200g carrots/);
 html = '<h1>Carrot soup</h1><p>Prep: 10 mins</p><p>Cook: 25 mins</p><h2>Ingredients</h2><li class="recipe-ingredient"><span>200</span> <span>g</span> carrots</li><h2>Method</h2><p class="recipe-instruction">Chop carrots.</p><p class="recipe-instruction">Simmer carrots.</p>';
 draft = await importPage();
 assert.equal(draft.ingredients[0].quantity, 200);

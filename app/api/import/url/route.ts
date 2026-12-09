@@ -201,7 +201,8 @@ function draftFromJsonLd(recipe: JsonLdRecipe, sourceUrl: string, html: string):
     : recipe.recipeInstructions
       ? [recipe.recipeInstructions]
       : ["Add cooking instructions."];
-  const { ingredients } = parseRecipeIngredients((recipe.recipeIngredient ?? []).filter(line => typeof line === "string" && line.trim()).map(cleanRecipeText), instructions, true, true);
+  const ingredientLines = (recipe.recipeIngredient ?? []).filter(line => typeof line === "string" && line.trim()).map(cleanRecipeText);
+  const { ingredients } = parseRecipeIngredients(ingredientLines, instructions, true, true);
 
   return {
     id: createId("draft"),
@@ -211,7 +212,10 @@ function draftFromJsonLd(recipe: JsonLdRecipe, sourceUrl: string, html: string):
     prepMinutes: parseDurationMinutes(recipe.prepTime) ?? pageTimes(html).prepMinutes,
     cookMinutes: parseDurationMinutes(recipe.cookTime) ?? pageTimes(html).cookMinutes,
     totalMinutes: parseDurationMinutes(recipe.totalTime) ?? pageTimes(html).totalMinutes,
-    sourceText: [recipe.name, `Servings: ${yieldText || "not specified"}`, "Ingredients", ...(recipe.recipeIngredient ?? []), "Method", ...instructions].join("\n"),
+    sourceText: [recipe.name, `Servings: ${yieldText || "not specified"}`,
+      recipe.prepTime && "Prep: " + recipe.prepTime, recipe.cookTime && "Cook: " + recipe.cookTime,
+      recipe.totalTime && "Total: " + recipe.totalTime, "Ingredients", ...ingredientLines,
+      "Method", ...instructions].filter(Boolean).join("\n"),
     tags: ["url import"],
     ingredients,
     instructions: uniqueInstructions(instructions),

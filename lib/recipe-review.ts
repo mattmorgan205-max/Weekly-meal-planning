@@ -1,3 +1,4 @@
+import { openVerificationNotes } from "./recipe-verification";
 import { canonicalizeIngredientName, inferCategory, ingredientIncludedInShopping, normalizeUnit, type ImportDraft, type Ingredient, type Recipe } from "./domain";
 
 export type ReviewIssue = { key: string; message: string; ingredientId?: string; blocking?: boolean };
@@ -89,6 +90,12 @@ export function reviewRecipe(draft: ImportDraft, recipes: Recipe[] = [], editing
   const urlKey = (value?: string) => { try { const url = new URL(value!); return url.origin + url.pathname.replace(/\/$/, ""); } catch { return ""; } };
   const duplicate = recipes.find(recipe => recipe.id !== editingId && (titleKey(recipe.title) === titleKey(draft.title) || (urlKey(draft.sourceUrl) && urlKey(recipe.sourceUrl) === urlKey(draft.sourceUrl))));
   if (duplicate) issues.push({ key: "duplicate", message: `Possible duplicate: ${duplicate.title}. Saving will create a separate recipe.` });
+  for (const note of openVerificationNotes(draft)) {
+    const same = issues.findIndex(issue => note.ingredientId && issue.ingredientId === note.ingredientId &&
+      !issue.blocking && issue.key === note.ingredientId + ":" + note.key.split(":").pop());
+    if (same >= 0) issues[same] = note;
+    else issues.push(note);
+  }
   return issues.filter(issue => issue.blocking || draft.reviewAcknowledgements?.[issue.key] !== reviewIssueSignature(draft, issue));
 }
 

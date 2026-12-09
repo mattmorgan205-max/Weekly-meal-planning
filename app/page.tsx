@@ -1,6 +1,7 @@
 "use client";
 
 import { RecipeInboxPanel } from "@/components/recipe-inbox";
+import { useRecipeVerification, VerificationSummary } from "@/components/recipe-verification";
 import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, listenForRecipeSender, readDeviceInbox, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
 
 import {
@@ -1335,6 +1336,8 @@ export default function Home() {
   const checkedCount = shoppingList.filter((item) => item.checked).length;
   const supabaseConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   const inboxReadOnly = cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer");
+  const verification = useRecipeVerification(cloudUser, cloudLoaded && !inboxReadOnly ? activeHouseholdId : null,
+    draft.id, setDraft, state.settings.ingredientAliases);
   const inboxReady = hasHydratedLocalState && (!supabaseConfigured || accountChecked) && draftOwner === draftScope && (!cloudUser || cloudLoaded) && !inboxReadOnly;
   const inbox = cloudUser ? (cloudLoaded && draftOwner === draftScope ? state.recipeInbox ?? {} : {}) : deviceInbox;
   const savedLinks = useMemo(() => new Set(state.recipes.map(recipe => recipeLink(recipe.sourceUrl)).filter((url): url is string => Boolean(url))), [state.recipes]);
@@ -1392,7 +1395,7 @@ export default function Home() {
       if (controller.signal.aborted || householdSyncRef.current !== syncSession) return;
       editingRecipeBaseRef.current = null; setEditingRecipeId(null); setReturnFromSnackRecipe(false);
       setImportMode("url"); setImportUrl(url); setImportText(""); setPhotoRawText(""); setPhotoPreview(""); setPhotoFile(null); setCompressedPhotoFile(null);
-      applyDraft({ ...next, sourceUrl: next.sourceUrl || url, inboxUrl: url });
+      applyDraft({ ...next, sourceUrl: next.sourceUrl || url, inboxUrl: url }, !archived);
       if (archived) setTagInput(archived.tagInput);
     }
     void openLink();
@@ -1696,7 +1699,7 @@ export default function Home() {
     return () => window.removeEventListener("message", handleAsdaHelperMessage);
   }, [hasHydratedLocalState]);
 
-  function applyDraft(nextDraft: ImportDraft) {
+  function applyDraft(nextDraft: ImportDraft, verifyImport = false) {
     if (nextDraft.id !== draft.id && !draft.title.trim() && !draft.ingredients.some(row => row.name.trim())) {
       forgetDraft(draft.id);
     }
@@ -1717,6 +1720,7 @@ export default function Home() {
       suppressedAutoTags: normalizeSuppressedAutomaticTags(nextDraft.suppressedAutoTags)
     };
     setDraft(hydratedDraft);
+    if (verifyImport) void verification.check(hydratedDraft);
     setTagInput(customRecipeTags(hydratedDraft.tags).join(", "));
   }
 
@@ -2244,9 +2248,9 @@ export default function Home() {
         body: JSON.stringify({ text: importText })
       });
       if (!response.ok) throw new Error("Import failed");
-      applyDraft((await response.json()) as ImportDraft);
+      applyDraft((await response.json()) as ImportDraft, true);
     } catch {
-      applyDraft(parseRecipeText(importText, "paste"));
+      applyDraft(parseRecipeText(importText, "paste"), true);
     } finally {
       setImportStatus("");
     }
@@ -2257,7 +2261,7 @@ export default function Home() {
     setImportStatus("Reading recipe page...");
 
     try {
-      applyDraft(await readRecipePage(importUrl));
+      applyDraft(await readRecipePage(importUrl), true);
     } catch (error) {
       applyDraft({
         ...emptyDraft(),
@@ -2319,7 +2323,7 @@ export default function Home() {
             ...payload.warnings
           ])
         )
-      });
+      }, true);
     } catch (error) {
       const heicAdvice = likelyHeicPhoto(photoFile)
         ? "This looks like an iPhone HEIC photo. Export/share it as JPEG, or use iPhone Photos > Share > Options > Most Compatible."
@@ -2335,7 +2339,7 @@ export default function Home() {
           ...(heicAdvice ? [heicAdvice] : []),
           "Try the free online OCR fallback or type/paste the recipe text into the review fields."
         ]
-      });
+      }, true);
     } finally {
       setImportStatus("");
     }
@@ -2393,7 +2397,7 @@ export default function Home() {
 	            ...nextDraft.warnings
 	          ])
 	        )
-      });
+      }, true);
     } catch (error) {
       setImportStatus("");
       applyDraft({
@@ -3390,6 +3394,7 @@ export default function Home() {
             onPause={() => { setInboxBatch(null); setInboxMessage("Review paused. Unsaved links remain in your inbox."); }}
             onSkip={() => { advanceInbox(); setInboxMessage("Skipped for now. The link remains in your inbox."); if (draft.inboxUrl === batchUrl) { applyDraft(emptyDraft()); setImportMode("manual"); setImportUrl(""); } }} />
           {batchUrl && draft.inboxUrl !== batchUrl ? <p role="status">Reading recipe page...</p> : <AddRecipeView
+            verification={verification}
             reviewingBatch={Boolean(batchUrl)}
             hasNextInboxRecipe={Boolean(batch && batch.index + 1 < batch.urls.length)}
             recipes={state.recipes}
@@ -5326,6 +5331,7 @@ function RecipeDetailModal({
 }
 
 function AddRecipeView({
+  verification,
   reviewingBatch, hasNextInboxRecipe,
   recipes, excludedShoppingIngredients, draftStorageStatus, draftArchive, onRestoreDraft, onDeleteDraft, measurementSystem,
   importMode,
@@ -5369,6 +5375,7 @@ function AddRecipeView({
   onAddInstruction,
   onRemoveInstruction
 }: {
+  verification: ReturnType<typeof useRecipeVerification>;
   reviewingBatch: boolean;
   hasNextInboxRecipe: boolean;
   recipes: Recipe[];
@@ -5460,7 +5467,7 @@ function AddRecipeView({
     setConfirmSave(false);
     setSaveAttempted(false);
     setEditingShoppingName(null);
-  }, [draft.id, editingRecipeId]);
+  }, [draft.id, editingRecipeId, draft.verification?.model]);
   useEffect(() => {
     if (!flagged.size && ingredientFilter === "needs-review") setIngredientFilter("all");
   }, [flagged.size, ingredientFilter]);
@@ -5512,6 +5519,10 @@ function AddRecipeView({
   return (
     <div className="split-view recipe-review-workspace">
       <section className="import-panel">
+        {verification.available && <label className="toggle-line">
+          <input type="checkbox" checked={verification.enabled} onChange={event => verification.toggle(event.target.checked)} />
+          Send new recipe imports and photos to Google Gemini for checks
+        </label>}
         {!reviewingBatch && <>
         <div className="recipe-review-stage"><span>1 Import</span><span>2 Review</span><span>3 Save</span></div>
         {draftArchive.length > 0 && <details className="draft-library"><summary>Saved drafts ({draftArchive.length})</summary>{draftArchive.map(record => <div className="draft-library-row" key={record.draft.id}><button className="text-button" type="button" onClick={() => onRestoreDraft(record)}>{record.draft.title || "Untitled draft"}<small>{new Date(record.savedAt).toLocaleString("en-GB")}</small></button><button type="button" className="icon-button danger" title={`Delete draft: ${record.draft.title || "Untitled draft"}`} onClick={() => onDeleteDraft(record.draft.id)}><Trash2 size={16} /></button></div>)}</details>}
@@ -5611,7 +5622,7 @@ function AddRecipeView({
             {importStatus && <span className="ocr-status">{importStatus}</span>}
             <button className="primary-button" type="submit" disabled={!photoFile || Boolean(importStatus)}>
               {importStatus ? <Loader2 className="spin" size={18} /> : <Eye size={18} />}
-              Read photo privately
+              {verification.enabled ? "Read photo and check with Gemini" : "Read photo privately"}
             </button>
             <button className="icon-text-button" type="button" onClick={onExtractPhotoFallback} disabled={!photoFile || Boolean(importStatus)}>
               <Sparkles size={18} />
@@ -5681,6 +5692,7 @@ function AddRecipeView({
         </div>
 
         <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} {draft.ingredients.length === 1 ? "ingredient" : "ingredients"}{issues.length > 0 && ` · ${issues.length} ${issues.length === 1 ? "check" : "checks"}`}</strong><small>{draftStorageStatus}</small></div>
+        {(verification.message || draft.verification) && <VerificationSummary draft={draft} message={verification.message} setDraft={setDraft} />}
         {(issues.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(issues, true)}><Check size={16} />Mark all review notes checked</button>}
         {issues.length > 0 && <details className="recipe-issues" open={issues.some(issue => issue.blocking) || undefined}><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
 

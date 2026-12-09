@@ -227,6 +227,7 @@ export type AppSettings = {
 };
 
 export type ImportDraft = {
+  verification?: import("./recipe-verification").Verification;
   inboxUrl?: string;
   confirmedTags?: string[];
   provenanceTags?: string[];
