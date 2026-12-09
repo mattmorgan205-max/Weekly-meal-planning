@@ -1,8 +1,16 @@
 # Recipe sharing
 
+## Desktop Chrome and Edge
+
+Select up to 40 recipe tabs in one window. **Just send** saves their links and leaves the current page in place. **Send and open Weekwise** also opens the recipe inbox. Neither requires another confirmation, a shortcut key or the ASDA Helper. The sender uses the active household in Weekwise or, when signed out, this browser's inbox. It does not import recipe content until review.
+
+The tabs permission reads the selected URLs and locates Weekwise. The extension runs a content script only on the production Weekwise site. If no connected Weekwise tab is open in the current window, it loads one in the background. Just send closes that temporary tab after a successful receipt. To upgrade, replace the unpacked files, reload the extension, allow access to Weekwise and refresh any open Weekwise tabs.
+
+## Safari
+
 Open Weekwise previews the selected URLs before storing them. Save and stay in Safari posts the selected URLs directly to a paired household inbox, without opening Weekwise. Neither option sends webpage content. Installing the ASDA Helper is not required.
 
-The Safari shortcut accepts share-sheet input. When run without input, it finds Safari tabs, asks which to send, and uses only those tabs' URLs. The Chromium popup requests highlighted tabs in the current window only. Its tabs permission is needed for their URLs; it has no host permissions or background script.
+The Safari shortcut accepts share-sheet input. When run without input, it finds Safari tabs, asks which to send, and uses only those tabs' URLs.
 
 The shortcut accepts Safari webpages and URLs. If the share sheet supplies no usable address it offers the tab picker. An empty selection never opens a blank inbox.
 
@@ -15,7 +23,7 @@ The app also accepts the installed PWA's GET share target. All senders feed the 
 Run from the project root after changing the senders:
 
 ```sh
-zip -qjX public/weekwise-recipe-sender.zip extension/recipe-sender/{manifest.json,popup.html,popup.js}
+zip -qjX public/weekwise-recipe-sender.zip extension/recipe-sender/{manifest.json,popup.html,popup.js,background.js,inbox.js}
 node extension/recipe-sender/shortcut.mjs | plutil -convert binary1 -o /tmp/weekwise-unsigned.shortcut -
 shortcuts sign --mode anyone --input /tmp/weekwise-unsigned.shortcut --output "public/Send to Weekwise.shortcut"
 ```

@@ -1,12 +1,86 @@
 const assert = require("node:assert/strict");
-const { pathToFileURL } = require("node:url");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const base = process.env.TEST_URL || "http://127.0.0.1:3012";
 const urls = ["roasted-peppers", "unavailable", "green-soup"].map(slug => "https://recipes.example.org/" + slug);
 
+// Use Playwright Chromium (playwright install chromium) for unpacked extensions.
+async function testDesktopSender() {
+  const extension = fs.mkdtempSync(path.join(os.tmpdir(), "weekwise-test-sender-"));
+  const destination = new URL("/", base).href;
+  assert.ok(["127.0.0.1", "localhost"].includes(new URL(base).hostname));
+  // Point only the test copy at localhost, including cold starts from the worker.
+  for (const file of ["manifest.json", "background.js", "inbox.js", "popup.html", "popup.js"]) {
+    const source = fs.readFileSync(path.resolve(__dirname, "../extension/recipe-sender", file), "utf8");
+    const target = file === "manifest.json" ? "http://" + new URL(base).hostname + "/" : destination;
+    fs.writeFileSync(path.join(extension, file), source.replaceAll("https://weekly-meal-planning-alpha.vercel.app/", target));
+  }
+  const context = await chromium.launchPersistentContext("", {
+    channel: "chromium", headless: true,
+    args: ["--disable-extensions-except=" + extension, "--load-extension=" + extension]
+  });
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
+    const errors = [];
+    context.on("page", page => page.on("pageerror", e => errors.push(e.message)));
+    await context.route(/^https?:/, async route => {
+      const url = route.request().url();
+      if (url.startsWith("https://recipes.example.org/")) return route.fulfill({ body: "<title>Test recipe</title>", contentType: "text/html" });
+      if (!url.startsWith(destination)) return route.abort();
+      if (url.includes("/api/import/")) { errors.push("Imported before review"); return route.abort(); }
+      await route.continue();
+    });
+    for (const url of [urls[0], urls[0] + "?utm_source=test", urls[2], urls[1]]) {
+      await (await context.newPage()).goto(url);
+    }
+    async function popupFor(selected) {
+      // Open the real popup document in a background tab so the selection is intact.
+      const opening = context.waitForEvent("page");
+      await worker.evaluate(async selected => {
+        const tabs = await chrome.tabs.query({ currentWindow: true });
+        const indices = tabs.filter(tab => selected.includes(tab.url)).map(tab => tab.index);
+        await chrome.tabs.highlight({ tabs: indices });
+        await chrome.tabs.create({ url: chrome.runtime.getURL("popup.html"), active: false });
+      }, selected);
+      const popup = await opening;
+      await popup.getByText(/pages? selected/).waitFor();
+      return popup;
+    }
+    const activeUrl = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].url);
+    const first = await popupFor([urls[0], urls[0] + "?utm_source=test", urls[2]]);
+    const transient = context.waitForEvent("page").then(page => page.waitForEvent("close"));
+    await first.getByRole("button", { name: "Just send" }).click();
+    await first.getByText(/Added 2 links/).waitFor();
+    await transient;
+    assert.equal(await activeUrl(), urls[0]);
+    await first.close();
+    const existing = await context.newPage();
+    await existing.goto(destination);
+    await existing.getByRole("button", {name: "Planner", exact: true}).first().click();
+    const repeat = await popupFor([urls[0]]);
+    await repeat.getByRole("button", {name: "Just send"}).click();
+    await repeat.getByText(/Already in your inbox/).waitFor();
+    assert.equal(await activeUrl(), urls[0]);
+    await existing.getByRole("heading", {name: "Weekly planner"}).waitFor();
+    await repeat.close();
+    const open = await popupFor([urls[1]]);
+    await open.getByRole("button", {name: "Send and open Weekwise"}).click();
+    await existing.getByRole("button", {name: "Show links"}).click();
+    assert.equal(await activeUrl(), destination);
+    assert.equal(await existing.locator(".inbox-incoming").count(), 0);
+    const received = await existing.locator(".inbox-links a").evaluateAll(links => links.map(link => link.href));
+    assert.deepEqual(received.sort(), [...urls].sort());
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+    fs.rmSync(extension, { recursive: true, force: true });
+  }
+}
+
 (async () => {
-  const browser = await chromium.launch({ channel: "chrome" });
+  const browser = await chromium.launch({ channel: "chromium" });
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -69,20 +143,7 @@ const urls = ["roasted-peppers", "unavailable", "green-soup"].map(slug => "https
     for (const asset of ["/Send%20to%20Weekwise.shortcut", "/weekwise-recipe-sender.zip", "/icons/icon-192.png", "/icons/icon-512.png"]) {
       assert.equal((await context.request.get(base + asset)).status(), 200, asset);
     }
-    const popup = await context.newPage();
-    await popup.addInitScript(tabs => {
-      window.chrome ??= {};
-      window.chrome.tabs = {
-        query: async filter => { window.tabFilter = filter; return tabs; },
-        create: async ({ url }) => { window.sentUrl = url; }
-      };
-      window.close = () => {};
-    }, [...urls, urls[0], "chrome://extensions"].map(url => ({url})));
-    await popup.goto(pathToFileURL(path.resolve(__dirname, "../extension/recipe-sender/popup.html")).href);
-    await popup.getByRole("button", {name: "Open Weekwise inbox"}).click();
-    assert.deepEqual(await popup.evaluate(() => window.tabFilter), {currentWindow:true, highlighted:true});
-    const sent = new URL(await popup.evaluate(() => window.sentUrl));
-    assert.deepEqual(decodeURIComponent(sent.hash.slice(7)).split("\n"), urls);
+    await testDesktopSender();
     console.log("Passed: native share formats, desktop sender, downloads, deduplication, deferred import, persistence, save-next, skip, cross-tab updates and mobile width.");
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

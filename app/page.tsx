@@ -1,7 +1,7 @@
 "use client";
 
 import { RecipeInboxPanel } from "@/components/recipe-inbox";
-import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, readDeviceInbox, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
+import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, listenForRecipeSender, readDeviceInbox, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
 
 import {
   CalendarDays,
@@ -1335,7 +1335,38 @@ export default function Home() {
   useEffect(() => {
     if (cloudUser && cloudLoaded && captureFromLocation(location.href)) setActiveView("add");
   }, [cloudUser, cloudLoaded]);
-  useEffect(() => { setInboxBatch(null); setInboxMessage(""); }, [draftScope, activeView]);
+  useEffect(() => { setInboxBatch(null); setInboxMessage(""); }, [draftScope]);
+  useEffect(() => { if (activeView !== "add") { setInboxBatch(null); setInboxMessage(""); } }, [activeView]);
+  useEffect(() => {
+    if (!inboxReady && !inboxReadOnly) return;
+    return listenForRecipeSender(async (urls, open) => {
+      if (inboxReadOnly) return { ok: false, message: "This household is read-only. Switch to one you can edit." };
+      // Background tabs pause polling. Check the current household before
+      // treating a link removed or reviewed on another device as a duplicate.
+      if (cloudUser) {
+        const session = householdSyncRef.current;
+        if (!session?.ready || !await session.sync() || session !== householdSyncRef.current) {
+          return { ok: false, message: "Could not confirm household sync. Check Weekwise and try again." };
+        }
+      }
+      if (open) {
+        setActiveView("add");
+        window.scrollTo(0, 0);
+      }
+      const current = cloudUser ? stateRef.current.recipeInbox ?? {} : readDeviceInbox(localStorage);
+      const saved = new Set(stateRef.current.recipes.map(recipe => recipeLink(recipe.sourceUrl)));
+      const fresh = urls.filter(url => !current[url] && !saved.has(url));
+      if (!fresh.length) {
+        const message = "Already in your inbox or recipes.";
+        setInboxMessage(message);
+        return { ok: true, message };
+      }
+      const ok = await changeInbox(fresh, true, false);
+      return { ok, message: ok
+        ? `Added ${fresh.length} ${fresh.length === 1 ? "link" : "links"} to ${cloudUser ? "your household inbox" : "this browser's inbox"}.`
+        : "Could not confirm delivery. Check Weekwise and try again." };
+    });
+  }, [inboxReady, inboxReadOnly, draftScope, cloudUser]);
   useEffect(() => {
     if (!batchUrl) return;
     const controller = new AbortController();
@@ -1367,8 +1398,8 @@ export default function Home() {
     history.replaceState(history.state, "", cleanCaptureLocation(location.href));
     setIncomingLinks(null);
   }
-  async function changeInbox(urls: string[], include: boolean) {
-    if (!inboxReady || (cloudUser && !householdSyncRef.current?.ready)) return;
+  async function changeInbox(urls: string[], include: boolean, fromPreview = true) {
+    if (!inboxReady || (cloudUser && !householdSyncRef.current?.ready)) return false;
     try {
       if (cloudUser) {
         updateState(current => {
@@ -1377,17 +1408,18 @@ export default function Home() {
           return { ...current, recipeInbox };
         });
         const session = householdSyncRef.current!;
-        if (include) dismissCapture();
+        if (include && fromPreview) dismissCapture();
         setInboxMessage("Syncing your recipe inbox...");
         const synced = await session.sync();
-        if (householdSyncRef.current !== session) return;
-        if (!synced) { setInboxMessage("Inbox changed on this device. Keep Weekwise open until household sync finishes."); return; }
+        if (householdSyncRef.current !== session) return false;
+        if (!synced) { setInboxMessage("Inbox changed on this device. Keep Weekwise open until household sync finishes."); return false; }
       } else {
         for (const url of urls) setDeviceLink(localStorage, url, include);
-        if (include) dismissCapture();
+        if (include && fromPreview) dismissCapture();
       }
       setInboxMessage(include ? `${urls.length} ${urls.length === 1 ? "link" : "links"} added to ${cloudUser ? "the household inbox" : "this browser's inbox"}.` : "Link removed from the inbox.");
-    } catch { setInboxMessage("Your browser could not store all the changes. Keep this page open and try again."); }
+      return true;
+    } catch { setInboxMessage("Your browser could not store all the changes. Keep this page open and try again."); return false; }
     finally { if (!cloudUser) refreshDeviceInbox(); }
   }
   function advanceInbox() {

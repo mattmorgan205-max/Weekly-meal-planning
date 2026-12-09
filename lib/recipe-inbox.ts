@@ -65,6 +65,33 @@ export function setDeviceLink(storage: Storage, url: string, included: boolean) 
 }
 export function deviceInboxChanged(key: string | null) { return !key || key.startsWith(devicePrefix); }
 
+type SenderReceipt = { ok: boolean; message: string };
+
+// Only the Weekwise page can dispatch this DOM event. Ordinary share URLs
+// still need approval: a link on an unrelated website is not a send gesture.
+export function listenForRecipeSender(deliver: (urls: string[], open: boolean) => Promise<SenderReceipt>) {
+  async function receive(event: Event) {
+    const request = (event as CustomEvent).detail;
+    if (!request || typeof request.id !== "string" || typeof request.open !== "boolean") return;
+    event.preventDefault(); // The bridge can stop waiting for account hydration.
+    const { id, urls, open } = request;
+    const reply = (result: SenderReceipt) => window.dispatchEvent(new CustomEvent("weekwise:inbox-result", { detail: { id, ...result } }));
+    if (!Array.isArray(urls) || !urls.length || urls.length > linkLimit || urls.some(url =>
+      typeof url !== "string" || !recipeLink(url) || new URL(url).origin === location.origin)) {
+      reply({ ok: false, message: "Select up to 40 public recipe webpages." });
+      return;
+    }
+    try {
+      reply(await deliver([...new Set(urls.map(url => recipeLink(url)!))], open));
+    } catch {
+      reply({ ok: false, message: "Could not confirm delivery. Check Weekwise and try again." });
+    }
+  }
+  window.addEventListener("weekwise:inbox-send", receive);
+  window.dispatchEvent(new Event("weekwise:inbox-ready"));
+  return () => window.removeEventListener("weekwise:inbox-send", receive);
+}
+
 export async function readRecipePage(url: string, signal?: AbortSignal): Promise<ImportDraft> {
   const response = await fetch("/api/import/url", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }), signal });
   const data = await response.json();
