@@ -8,13 +8,13 @@ The tabs permission reads the selected URLs and locates Weekwise. The extension 
 
 ## Safari
 
-Open Weekwise previews the selected URLs before storing them. Save and stay in Safari posts the selected URLs directly to a paired household inbox, without opening Weekwise. Neither option sends webpage content. Installing the ASDA Helper is not required.
+Both choices send only the selected URLs to the paired household inbox. **Just send** stays in Safari with a notification. **Send and open Weekwise** opens the inbox after the server confirms the save or recognises duplicates. The inbox address contains neither recipe links nor a key. Ordinary unpaired share links still require confirmation.
 
 The Safari shortcut accepts share-sheet input. When run without input, it finds Safari tabs, asks which to send, and uses only those tabs' URLs.
 
 The shortcut accepts Safari webpages and URLs. If the share sheet supplies no usable address it offers the tab picker. An empty selection never opens a blank inbox.
 
-For background delivery apply `supabase/shortcut-inbox.sql` after the household sync migrations. In Add recipe > Set up sharing, a signed-in editor creates a private key for their household, copies it, then enters it when installing the shortcut. One key per person per household; replacing or revoking it disconnects older copies. The key expires after one year and cannot read household data. Do not share a configured shortcut. Without a key choose Open Weekwise. A receipt confirms delivery; after a connection error it is safe to retry. The queue accepts up to 40 URLs per request and 300 pending links via the shortcut.
+For a new installation apply `supabase/shortcut-inbox.sql` after the household sync migrations. In Add recipe > Set up sharing, a signed-in editor creates a private key for their household, copies it, then enters it when installing the shortcut. One key per person per household; replacing or revoking it disconnects older copies. The key expires after one year and cannot read household data. Do not share a configured shortcut. When upgrading, reuse the key from the first Text action of the old shortcut before replacing it. After a connection error it is safe to retry. The queue accepts up to 40 URLs per request and 300 pending links via the shortcut.
 
 The app also accepts the installed PWA's GET share target. All senders feed the same Add recipe inbox. Signed-in editors share a household queue; signed-out users have a browser-only queue. Recipe edits in progress use Weekwise's existing device-local saved drafts. Links are removed from the queue when a reviewed recipe is saved or someone explicitly removes the link.
 
@@ -30,4 +30,4 @@ shortcuts sign --mode anyone --input /tmp/weekwise-unsigned.shortcut --output "p
 
 Signing uses macOS and Apple's signing service. The two downloads target the production origin, not the local preview. If the origin changes, update both senders before rebuilding them.
 
-Run `node scripts/test-apple-recipe-shortcut.mjs` to check the Shortcuts input connections and the recipe inbox handoff. Updating the download does not update installed copies: replace the shortcut on the iPhone. To test, share one recipe and choose Save and stay in Safari. Check the receipt and the inbox on another device in the same household. Then run the shortcut from its tile, select two recipe tabs and choose Open Weekwise; both links should appear in the preview.
+Run `node scripts/test-apple-recipe-shortcut.mjs` to check the Shortcuts input connections and the recipe inbox handoff. Updating the download does not update installed copies: replace the shortcut on the iPhone. To test, share one recipe and choose Just send. Check the receipt and the inbox on another device in the same household. Then run the shortcut from its tile, select two recipe tabs and choose Send and open Weekwise; both links should already be in the inbox.

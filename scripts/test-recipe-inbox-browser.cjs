@@ -111,6 +111,13 @@ async function testDesktopSender() {
     assert.equal(await phone.getByRole("button", { name: /Add .* to inbox/ }).count(), 0);
     assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await phone.getByRole("button", { name: "Done", exact: true }).click();
+    // A paired shortcut has already delivered the batch before navigating.
+    await phone.getByRole("button", { name: "Planner", exact: true }).filter({visible:true}).first().click();
+    await phone.goto(base + "/#recipe-inbox");
+    await phone.getByRole("button", { name: "Review batch" }).waitFor();
+    assert.equal(new URL(phone.url()).hash, "");
+    assert.equal(await phone.locator(".inbox-incoming").count(), 0);
+    assert.deepEqual(reads, []);
 
     await page.getByRole("button", { name: "Review batch" }).click();
     // Device storage does not promise enumeration order; review whichever page is next.

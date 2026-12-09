@@ -46,6 +46,21 @@ export function makeShortcut() {
     return action("repeat.each", { GroupingIdentifier, WFControlFlowMode: 2 }, "Repeat Results");
   }
   const key = action("gettext", { WFTextActionText: "" }, "Shortcut Key");
+  function send(links, openInbox) {
+    const body = write(key, "\n", links);
+    const receipt = action("downloadurl", { WFURL: origin + "/api/recipe-inbox", WFHTTPMethod: "POST", WFHTTPBodyType: "File", WFRequestVariable: variable(body) }, "Contents of URL");
+    const saved = action("text.match", { text: text(receipt),
+      WFMatchTextPattern: "^(?:Added [1-9][0-9]* recipe links? to your Weekwise inbox|Already in your Weekwise inbox or recipes)\\.\\s*$" }, "Matches");
+    ifValue(saved, () => {
+      if (openInbox) {
+        // Only navigate after the POST succeeds. No key or recipe URLs in Safari history.
+        const destination = action("url", { WFURLActionURL: text(origin + "/#recipe-inbox") }, "URL");
+        action("openurl", { WFInput: variable(destination) });
+      } else {
+        action("notification", { WFNotificationActionTitle: "Weekwise", WFNotificationActionBody: text(receipt), WFNotificationActionSound: false });
+      }
+    }, () => show("Weekwise could not confirm delivery.\n", receipt));
+  }
   const incoming = { Type: "ExtensionInput" };
   const valid = rows => action("text.match", { text: text(rows), WFMatchTextPattern: "(?im)^https?://[^\\s<>]+$" }, "Matches");
   const shared = ifValue(incoming, () => valid(addresses(incoming, false)), () => action("nothing"));
@@ -57,21 +72,15 @@ export function makeShortcut() {
   });
   ifValue(rows, () => {
     const links = write(rows);
-    const menu = uuid(), stay = "Save and stay in Safari", open = "Open Weekwise";
-    action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 0, WFMenuPrompt: text("Recipe links:\n", links), WFMenuItems: [stay, open] });
-    action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 1, WFMenuItemTitle: stay });
     ifValue(key, () => {
-      const body = write(key, "\n", links);
-      const receipt = action("downloadurl", { WFURL: origin + "/api/recipe-inbox", WFHTTPMethod: "POST", WFHTTPBodyType: "File", WFRequestVariable: variable(body) }, "Contents of URL");
-      show(receipt);
-    }, () => show("Not saved. Pair this shortcut under Weekwise > Add recipe > Set up sharing, or run again and choose Open Weekwise."));
-    action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 1, WFMenuItemTitle: open });
-    const encoded = action("urlencode", { WFInput: text(links), WFEncodeMode: "Encode" }, "URL Encoded Text");
-    ifValue(encoded, () => {
-      const destination = action("url", { WFURLActionURL: text(origin + "/#share=", encoded) }, "URL");
-      action("openurl", { WFInput: variable(destination) });
-    }, () => show("Not sent. No webpage address could be prepared."));
-    action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 2 });
+      const menu = uuid(), stay = "Just send", open = "Send and open Weekwise";
+      action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 0, WFMenuPrompt: text("Recipe links:\n", links), WFMenuItems: [stay, open] });
+      action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 1, WFMenuItemTitle: stay });
+      send(links, false);
+      action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 1, WFMenuItemTitle: open });
+      send(links, true);
+      action("choosefrommenu", { GroupingIdentifier: menu, WFControlFlowMode: 2 });
+    }, () => show("Not saved. Pair this shortcut with a key from Weekwise > Add recipe > Set up sharing."));
   }, () => show("Not sent. Share a recipe webpage from Safari or run the shortcut and select its tab."));
   return {
     WFWorkflowClientVersion: "3030.0.4", WFWorkflowMinimumClientVersion: 900,
@@ -80,7 +89,7 @@ export function makeShortcut() {
     WFWorkflowInputContentItemClasses: ["WFSafariWebPageContentItem", "WFURLContentItem"],
     WFWorkflowNoInputBehavior: { Name: "WFWorkflowNoInputBehaviorContinue" },
     WFWorkflowImportQuestions: [{ ActionIndex: 0, Category: "Parameter", ParameterKey: "WFTextActionText", DefaultValue: "",
-      Text: "Paste your private Weekwise shortcut key for Save and stay in Safari. Leave blank to use Open Weekwise only." }],
+      Text: "Paste your private Weekwise shortcut key. Both options need it. Find it under Add recipe > Set up sharing in Weekwise." }],
     WFWorkflowActions: actions
   };
 }

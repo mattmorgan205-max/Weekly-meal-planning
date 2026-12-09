@@ -1130,6 +1130,14 @@ export default function Home() {
       const incoming = captureFromLocation(window.location.href);
       setIncomingLinks(incoming);
       if (incoming) { setActiveView("add"); setInboxMessage(""); }
+      else if (window.location.hash === "#recipe-inbox") {
+        // The paired shortcut has already saved the links. This is navigation only.
+        history.replaceState(history.state, "", location.pathname + location.search);
+        setActiveView("add");
+        setInboxMessage("");
+        window.scrollTo(0, 0);
+        if (householdSyncRef.current?.ready) void householdSyncRef.current.sync();
+      }
     };
     capture();
     refreshDeviceInbox();

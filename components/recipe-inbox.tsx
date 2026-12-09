@@ -51,12 +51,12 @@ export function RecipeInboxPanel({ urls, incoming, destination, writable, readOn
       <details className="inbox-setup"><summary>Set up sharing</summary>
         <dl>
           <dt>iPhone, iPad or Mac Safari</dt><dd>
-            {pairingHousehold ? <><p>To save without leaving Safari, create a key for {destination}. Replacing it disconnects your previous shortcut for this household.</p><ShortcutPairing key={pairingHousehold} householdId={pairingHousehold}/></> : <p>Sign in as a household editor to save without leaving Safari. Opening Weekwise does not need a key.</p>}
-            <a href="/Send%20to%20Weekwise.shortcut?v=4" download><Download size={14}/> Install the Weekwise shortcut</a>. Replace any older copy. Paste the key during setup, or leave it blank to open Weekwise only. Share a recipe from Safari, or run the shortcut from its tile to choose several tabs.</dd>
+            {pairingHousehold ? <><p>Both options save directly to {destination}. Reuse your current shortcut key or create a new one. Replacing the key disconnects your previous shortcut for this household.</p><ShortcutPairing key={pairingHousehold} householdId={pairingHousehold}/></> : <p>Sign in as a household editor to create the key required for both options.</p>}
+            <a href="/Send%20to%20Weekwise.shortcut?v=5" download><Download size={14}/> Install the Weekwise shortcut</a>. Replace any older copy and paste the key during setup. Share from Safari or run the shortcut to select several tabs, then choose Just send or Send and open Weekwise.</dd>
           <dt>Android Chrome</dt><dd>Install Weekwise from Chrome's menu. From a recipe page choose Share → Weekwise. You can share more pages before reviewing.</dd>
           <dt>Desktop Chrome or Edge</dt><dd><a href="/weekwise-recipe-sender.zip?v=1.1.0" download><Download size={14}/> Download the recipe tab sender</a>. Unzip it, open your browser's Extensions page, turn on Developer mode and choose Load unpacked. Select the unzipped folder. Ctrl-click tabs (Command-click on Mac), then choose Just send or Send and open Weekwise. Both save directly to the inbox.</dd>
         </dl>
-        <p>The downloads open the live Weekwise app. Sign in to the same household on both devices to share an inbox.</p>
+        <p>Sign in to the same Weekwise household on both devices to share an inbox.</p>
       </details>
     </div>
     {incoming && <div className="inbox-incoming"><strong>{incoming.urls.length ? `Send to ${destination}?` : "No recipe links found"}</strong>

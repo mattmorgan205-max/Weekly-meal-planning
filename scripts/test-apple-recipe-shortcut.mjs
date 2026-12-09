@@ -12,22 +12,38 @@ const confirm = byId("choosefrommenu");
 assert.equal(confirm.length, 4);
 const [start, stay, open, end] = confirm.map(a => actions.indexOf(a));
 assert.ok(start < stay && stay < open && open < end);
-const route = byId("downloadurl")[0], launch = byId("openurl")[0];
-assert.ok(actions.indexOf(route) > stay && actions.indexOf(route) < open);
-assert.ok(actions.indexOf(launch) > open && actions.indexOf(launch) < end);
-assert.equal(byId("downloadurl").length, 1); assert.equal(byId("openurl").length, 1);
-assert.equal(route.p.WFURL, origin + "/api/recipe-inbox"); assert.equal(route.p.WFHTTPMethod, "POST");
+assert.deepEqual(actions[start].p.WFMenuItems, ["Just send", "Send and open Weekwise"]);
+assert.equal(byId("downloadurl").length, 2);
+assert.equal(byId("openurl").length, 1);
+assert.equal(byId("notification").length, 1);
 const producing = value => actions.find(a => a.p.UUID === value.OutputUUID);
-const body = producing(route.p.WFRequestVariable.Value).p.WFTextActionText;
-const [key, links] = token(body);
-assert.equal(body.Value.string, "\uFFFC\n\uFFFC");
-assert.equal(producing(key), actions[flow.WFWorkflowImportQuestions[0].ActionIndex]);
-assert.equal(producing(key).p.WFTextActionText, "");
-const encoded = byId("urlencode")[0];
-assert.deepEqual(token(encoded.p.WFInput), [links]);
-const destination = producing(launch.p.WFInput.Value).p.WFURLActionURL;
-assert.equal(producing(token(destination)[0]), encoded);
-assert.ok(byId("conditional").some(a => a.p.WFInput?.Variable.Value.OutputUUID === encoded.p.UUID));
+const [selected] = token(actions[start].p.WFMenuPrompt);
+for (const [first, last, success] of [[stay, open, "notification"], [open, end, "openurl"]]) {
+  const branch = actions.slice(first + 1, last);
+  const route = branch.find(a => a.id === "downloadurl");
+  assert.equal(route.p.WFURL, origin + "/api/recipe-inbox");
+  assert.equal(route.p.WFHTTPMethod, "POST");
+  const body = producing(route.p.WFRequestVariable.Value).p.WFTextActionText;
+  const [key, links] = token(body);
+  assert.equal(body.Value.string, "\uFFFC\n\uFFFC");
+  assert.deepEqual(links, selected);
+  assert.equal(producing(key), actions[flow.WFWorkflowImportQuestions[0].ActionIndex]);
+  assert.equal(producing(key).p.WFTextActionText, "");
+  const check = branch.find(a => a.id === "text.match");
+  assert.equal(producing(token(check.p.text)[0]), route);
+  const receipt = new RegExp(check.p.WFMatchTextPattern);
+  for (const result of ["Added 1 recipe link to your Weekwise inbox.", "Added 40 recipe links to your Weekwise inbox.", "Already in your Weekwise inbox or recipes."]) assert.match(result, receipt);
+  for (const result of ["", "Not saved: pair the shortcut.", "Could not confirm delivery.", "<html>Error</html>"]) assert.doesNotMatch(result, receipt);
+  const condition = branch.find(a => a.id === "conditional");
+  assert.equal(producing(condition.p.WFInput.Variable.Value), check);
+  const otherwise = branch.find(a => a.id === "conditional" && a.p.WFControlFlowMode === 1);
+  assert.deepEqual(branch.slice(branch.indexOf(condition) + 1, branch.indexOf(otherwise)).map(a => a.id),
+    success === "openurl" ? ["url", "openurl"] : ["notification"]);
+  assert.ok(branch.indexOf(branch.find(a => a.id === "showresult")) > branch.indexOf(otherwise));
+}
+const destination = producing(byId("openurl")[0].p.WFInput.Value).p.WFURLActionURL;
+assert.equal(destination.Value.string, origin + "/#recipe-inbox");
+assert.equal(token(destination).length, 0);
 assert.deepEqual(flow.WFWorkflowInputContentItemClasses, ["WFSafariWebPageContentItem","WFURLContentItem"]);
 assert.equal(byId("choosefromlist")[0].p.WFSelectMultiple, true);
 assert.equal(byId("properties.safariwebpage")[0].p.WFContentItemPropertyName, "Page URL");
@@ -38,9 +54,10 @@ for (const [raw, count] of [["",0],["A recipe",0],["https://recipes.example/soup
 const sourceTs = readFileSync(new URL("../lib/recipe-inbox.ts", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(sourceTs, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } });
 const { captureFromLocation } = await import("data:text/javascript;base64," + Buffer.from(outputText).toString("base64"));
+assert.equal(captureFromLocation(destination.Value.string), null);
 const urls = ["https://recipes.example/soup?s=2&x=cr%C3%A8me", "https://recipes.example/pie?x=a%2Fb"];
 for (const batch of [urls.slice(0,1), urls]) {
-  const href = destination.Value.string.replace("\uFFFC", encodeURIComponent(batch.join("\n")));
+  const href = origin + "/#share=" + encodeURIComponent(batch.join("\n"));
   assert.deepEqual(captureFromLocation(href), { urls: batch, extra: 0 });
 }
 console.log("Shortcut source/package, input paths, delivery menu and batch handoff checks passed.");
