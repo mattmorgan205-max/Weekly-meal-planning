@@ -5693,6 +5693,13 @@ function AddRecipeView({
 
         <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} {draft.ingredients.length === 1 ? "ingredient" : "ingredients"}{issues.length > 0 && ` · ${issues.length} ${issues.length === 1 ? "check" : "checks"}`}</strong><small>{draftStorageStatus}</small></div>
         {(verification.message || draft.verification) && <VerificationSummary draft={draft} message={verification.message} setDraft={setDraft} />}
+        {verification.enabled && !verification.pending && !editingRecipeId && !manualEntry && !draft.verification &&
+          (draft.sourceText || draft.rawText || draft.photoDataUrl) && (
+            <button className="icon-text-button" type="button" disabled={Boolean(importStatus)}
+              onClick={() => void verification.check(draft, true)}>
+              <RefreshCw size={16} />{verification.message ? "Retry Gemini" : "Check with Gemini"}
+            </button>
+          )}
         {(issues.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(issues, true)}><Check size={16} />Mark all review notes checked</button>}
         {issues.length > 0 && <details className="recipe-issues" open={issues.some(issue => issue.blocking) || undefined}><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
 

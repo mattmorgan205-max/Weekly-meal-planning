@@ -31,6 +31,26 @@ test("evidence and allowed fields are checked before any changes", () => {
   assert.equal(parseFindings({ uncertain: false, findings: [aisle] }, { ...input, image: "photo", source: "" }).findings[0].certain, false);
 });
 
+test("normalises common URL import differences without discarding supported findings", () => {
+  const unit = { ...aisle, field: "unit", suggestion: "tablespoons" };
+  const result = parseFindings({ uncertain: false, findings: [
+    { ...aisle, suggestion: "pantry" }, aisle, unit
+  ] }, input);
+  assert.deepEqual(result, { uncertain: false, findings: [aisle, { ...unit, suggestion: "tbsp" }] });
+  const noValue = parseFindings({ uncertain: false, findings: [{ ...unit, suggestion: "" }] }, input);
+  assert.equal(noValue.findings[0].certain, false);
+});
+
+test("unsupported or conflicting suggestions leave other evidence available for review only", () => {
+  for (const bad of [[{ ...name, quote: "invented" }], [null], [name, { ...name, suggestion: "yolks" }, name]]) {
+    const partial = parseFindings({ uncertain: false, findings: [...bad, aisle] }, input);
+    assert.deepEqual(partial, { uncertain: true, findings: [aisle] });
+    const checked = applyVerification(draft, draft, partial.findings, lite, {}, partial.uncertain);
+    assert.equal(checked.verification?.changes.length, 0);
+    assert.equal(checked.verification?.notes.length, 1);
+  }
+});
+
 test("safe corrections are draft-only; numeric ambiguity is highlighted and dismissible", () => {
   const result = parseFindings({ uncertain: false, findings: [name, aisle, amount] }, input);
   const updated = applyVerification(draft, draft, result.findings, lite);
@@ -87,9 +107,44 @@ test("each model needs its own reservation and accounts for thinking tokens", as
   assert("model" in partial && partial.model === lite && partial.uncertain);
 });
 
+test("a rejected reply falls back once, with separate reservations and settlements", async t => {
+  const events: string[] = [];
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string) => {
+    const json = JSON.stringify({ uncertain: false, findings: [url.includes(lite) ? { ...name, row: 85 } : aisle] });
+    return Response.json({ usageMetadata: { promptTokenCount: 2000, totalTokenCount: 2100 },
+      candidates: [{ finishReason: "STOP", content: { parts: [
+        { thought: true, text: "ignore" }, { text: "```json\n" }, { text: json + "\n```" }
+      ] } }] });
+  });
+  const result = await verifyWithGemini(input, {
+    reserve: async (_, model) => { events.push(model); return reservation; },
+    settle: async () => { events.push("settled"); }
+  }, "test");
+  assert.deepEqual(result, { status: "checked", model: flash, uncertain: false, findings: [aisle] });
+  assert.deepEqual(events, [lite, "settled", flash, "settled"]);
+  const denied = await verifyWithGemini(input, { ...ledger, reserve: async (_, model) =>
+    model === lite ? reservation : "budget" }, "test");
+  assert.equal(denied.status, "budget");
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("blocked requests, quota errors and configuration errors never trigger a second model", async t => {
+  const replies = [Response.json({ promptFeedback: { blockReason: "SAFETY" } }),
+    new Response(null, { status: 429 }), new Response(null, { status: 403 })];
+  const fetch = t.mock.method(globalThis, "fetch", async () => replies.shift());
+  for (const status of ["blocked", "quota", "configuration"]) {
+    assert.equal((await verifyWithGemini(input, ledger, "test")).status, status);
+  }
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
 test("provider timeout or missing usage never refunds a potentially billed request", async t => {
   const settle = t.mock.fn(ledger.settle);
-  t.mock.method(globalThis, "fetch", async () => Response.json({ candidates: [] }));
-  await assert.rejects(verifyWithGemini(input, { ...ledger, settle }, "test"));
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ candidates: [] }));
+  assert.equal((await verifyWithGemini(input, { ...ledger, settle }, "test")).status, "unreadable");
+  assert.equal(fetch.mock.callCount(), 2);
+  fetch.mock.mockImplementation(async () => { throw Error("timeout"); });
+  await assert.rejects(verifyWithGemini(input, { ...ledger, settle }, "test"), /timeout/);
+  assert.equal(fetch.mock.callCount(), 3);
   assert.equal(settle.mock.callCount(), 0);
 });

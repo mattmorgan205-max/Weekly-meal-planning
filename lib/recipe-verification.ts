@@ -1,4 +1,4 @@
-import { groceryCategories, standardIngredientUnits, normalizeIngredientAliasKey, type ImportDraft, type Ingredient, type GroceryCategory } from "./domain";
+import { groceryCategories, standardIngredientUnits, normalizeIngredientAliasKey, normalizeUnit, type ImportDraft, type Ingredient, type GroceryCategory } from "./domain";
 
 export const aiFields = ["canonicalName", "category", "quantity", "unit", "name", "packSize", "role",
   "shoppingIncluded", "duplicate", "missing", "servings", "prepMinutes", "cookMinutes", "totalMinutes", "method", "title"] as const;
@@ -32,31 +32,58 @@ const labels: Record<Field, string> = {
 };
 const recipeFields = new Set<Field>(["missing", "servings", "prepMinutes", "cookMinutes", "totalMinutes", "method", "title"]);
 const keySuffix = { canonicalName: "matching", unit: "measure", packSize: "pack", duplicate: "name", role: "name", shoppingIncluded: "matching" };
-const normal = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+const normal = (s: string) => s.normalize("NFKC").trim().toLowerCase()
+  .replace(/[\u2018\u2019]/g, "'").replace(/[\u2010-\u2014]/g, "-").replace(/\s+/g, " ");
+
+function readFinding(item: unknown, input: VerificationInput, source: string): Finding | undefined {
+  if (!item || typeof item !== "object") return;
+  const { row, field, certain, suggestion, quote } = item as Finding;
+  if (!Number.isInteger(row) || !aiFields.includes(field) || typeof certain !== "boolean" ||
+      typeof suggestion !== "string" || suggestion.length > 160 ||
+      typeof quote !== "string" || !quote.trim() || quote.length > 200) return;
+  const ingredient = input.recipe.ingredients[row];
+  if (recipeFields.has(field) ? row !== -1 : !ingredient) return;
+  let value = suggestion.trim();
+  if (field === "category" && value) {
+    value = groceryCategories.find(category => normal(category) === normal(value)) ?? "";
+    if (!value) return;
+  }
+  if (field === "unit" && value) {
+    value = normalizeUnit(value);
+    if (!standardIngredientUnits.includes(value)) return;
+  }
+  if (["quantity", "packSize", "servings", "prepMinutes", "cookMinutes", "totalMinutes"].includes(field) &&
+      value && !/^\d{1,6}(\.\d{1,5})?$/.test(value)) return;
+  const evidence = normal(quote);
+  const inText = source.includes(evidence);
+  if (!inText && !input.image) return;
+  // Photo-only evidence and uncertain (blank) suggestions are never automatic edits.
+  const supported = inText && (!ingredient || normal(ingredient.originalLine || "").includes(evidence));
+  return { row, field, certain: certain && supported && !!value, suggestion: value, quote: quote.trim() };
+}
 
 export function parseFindings(json: unknown, input: VerificationInput): { uncertain: boolean; findings: Finding[] } {
   if (!json || typeof json !== "object" || !("uncertain" in json) || typeof json.uncertain !== "boolean" ||
       !("findings" in json) || !Array.isArray(json.findings) || json.findings.length > 32) throw Error("Invalid verification");
-  const findings: Finding[] = [];
+  const source = normal(input.source);
+  const byField = new Map<string, Finding | null>();
+  let uncertain = json.uncertain;
   for (const item of json.findings) {
-    if (!item || !Number.isInteger(item.row) || !aiFields.includes(item.field) ||
-        typeof item.certain !== "boolean" || typeof item.suggestion !== "string" || item.suggestion.length > 160 ||
-        typeof item.quote !== "string" || !item.quote.trim() || item.quote.length > 200) throw Error("Invalid finding");
-    const { row, field, certain, suggestion, quote } = item as Finding;
-    const ingredient = input.recipe.ingredients[row];
-    if (recipeFields.has(field) ? row !== -1 : !ingredient) throw Error("Unknown row");
-    if (field === "category" && !groceryCategories.includes(suggestion as GroceryCategory) ||
-        field === "unit" && !standardIngredientUnits.includes(suggestion) ||
-        ["quantity", "packSize", "servings", "prepMinutes", "cookMinutes", "totalMinutes"].includes(field) &&
-        suggestion && !/^\d{1,6}(\.\d{1,5})?$/.test(suggestion)) throw Error("Invalid value");
-    const inText = normal(input.source).includes(normal(quote));
-    if (!inText && !input.image) throw Error("Unverified quote");
-    // A photo-only reading is useful to the reviewer but not eligible for automatic edits.
-    const supported = inText && (!ingredient || normal(ingredient.originalLine || "").includes(normal(quote)));
-    if (findings.some(f => f.row === row && f.field === field && (field !== "missing" || f.quote === quote))) throw Error("Conflicting changes");
-    findings.push({ row, field, certain: certain && supported, suggestion: suggestion.trim(), quote: quote.trim() });
+    const finding = readFinding(item, input, source);
+    if (!finding) { uncertain = true; continue; }
+    const key = finding.row + ":" + finding.field + (finding.field === "missing" ? ":" + normal(finding.quote) : "");
+    const previous = byField.get(key);
+    if (previous === undefined) byField.set(key, finding);
+    else if (previous && previous.suggestion === finding.suggestion) previous.certain &&= finding.certain;
+    else {
+      // Conflicts invalidate both alternatives, not unrelated checks on the same recipe.
+      byField.set(key, null);
+      uncertain = true;
+    }
   }
-  return { uncertain: json.uncertain, findings };
+  const findings = [...byField.values()].filter((f): f is Finding => f !== null);
+  if (json.findings.length && !findings.length) throw Error("No supported findings");
+  return { uncertain, findings };
 }
 
 function currentValue(draft: ImportDraft, field: Field, row?: Ingredient) {
