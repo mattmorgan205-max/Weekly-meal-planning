@@ -19,12 +19,22 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
           role: index === 4 ? "side" : "optional", choiceGroup: index < 2 ? "Protein" : index < 4 ? "Grain" : undefined
         }))
       };
-      localStorage.setItem(key, JSON.stringify({ recipes:[recipe],
-        plannedMeals:[{ id:"planned-test", recipeId:recipe.id, date, slot:"dinner", peopleCount:2, portionSource:"manual" }],
+      const legacy = { ...recipe, id:"legacy", title:"Edited legacy soup", favorite:true, notes:"Personal note",
+        ingredients:[{ id:"legacy-grain", name:"rice or noodles", quantity:180, unit:"g", category:"Pantry", originalLine:"200g rice or noodles" }],
+        instructions:["Simmer. Serve with naan."] };
+      localStorage.setItem(key, JSON.stringify({ recipes:[recipe, legacy],
+        plannedMeals:[{ id:"planned-test", recipeId:recipe.id, date, slot:"dinner", peopleCount:2, portionSource:"manual" },
+          { id:"planned-old", recipeId:legacy.id, date:"2026-12-09", slot:"dinner", peopleCount:2, portionSource:"manual" }],
         guidedShop:{ id:"test", startDate:date, endDate:"2026-12-14", step:1, excludedRecipeIds:[], supplyChecks:{}, basketChecks:{}, method:"checklist" } }));
       sessionStorage.setItem("weekwise.activeView", "guided");
     });
     await page.goto(process.env.TEST_URL || "http://127.0.0.1:3015");
+    const legacyOptions = page.getByRole("button", { name:"Meal options for Edited legacy soup" });
+    await legacyOptions.click();
+    const legacyDialog = page.getByRole("dialog", { name:"Edited legacy soup" });
+    await legacyDialog.getByLabel("rice / noodles").selectOption({ label:"noodles" });
+    await legacyDialog.getByLabel("Add optional side").selectOption({ label:"naan" });
+    await legacyDialog.getByRole("button", { name:"Done" }).click();
     const options = page.getByRole("button", { name:"Meal options for Fixture curry" });
     await options.click();
     const dialog = page.getByRole("dialog", { name:"Fixture curry" });
@@ -42,6 +52,14 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     });
     await page.reload();
     await page.setViewportSize({ width:390, height:844 });
+    await legacyOptions.click();
+    assert.equal(await legacyDialog.getByLabel("rice / noodles").locator("option:checked").textContent(), "noodles");
+    await legacyDialog.getByRole("button", { name:"Remove side: naan" }).waitFor();
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("weekwise-meal-planner-v1")).recipes.find(r => r.id === "legacy"));
+    assert.deepEqual(saved.ingredients.map(i => i.quantity), [180,180,undefined]);
+    assert.equal(saved.notes, "Personal note");
+    assert.equal(saved.favorite, true);
+    await legacyDialog.getByRole("button", { name:"Done" }).click();
     await options.click();
     assert.equal(await dialog.getByLabel("Protein").inputValue(), "tofu");
     assert.equal(await dialog.getByLabel("Grain").inputValue(), "noodles");

@@ -46,8 +46,10 @@ test("plant substitutes and oyster mushrooms do not create meat tags", () => {
   assert.ok(!inferredRecipeTags(recipe(["vegan cheese or cheddar"])).includes("vegan"));
 });
 
-test("missing, uncertain and ambiguous ingredients do not imply a diet", () => {
-  for (const meal of [recipe([]), recipe([""]), recipe(["special sauce"]), recipe(["gelatine"]), recipe(["tomatoes"], { instructions: [] }), recipe(["tomatoes"], { title: "Chicken soup" }), recipe(["parmesan"]), recipe(["green pesto"])]) {
+test("empty recipes and explicit meat in the recipe do not default to vegetarian", () => {
+  for (const meal of [recipe([]), recipe([""]), recipe(["gelatine"]), recipe(["sausages"]), recipe(["seafood"]),
+    recipe(["tomatoes"], { title: "Chicken soup" }), recipe(["tomatoes"], { instructions: ["Add the bacon and simmer."] }),
+    recipe(["tomatoes"], { confirmedTags: ["fish"] })]) {
     assert.ok(!inferredRecipeTags(meal).includes("vegetarian"), JSON.stringify(meal.ingredients));
   }
   const uncertain = recipe(); uncertain.ingredients[0].confidence = "low";
@@ -156,9 +158,13 @@ test("cleaned household tags still drive familiar and Sophia autoplan rules", ()
   assert.equal(plan.entries.length, 1); assert.equal(plan.entries[0].familiar, true);
 });
 
-test("unknown meals have other planning category rather than vegetarian", () => {
+test("vegetarian is the search and planner default without meat, even with incomplete methods", () => {
   const meal = recipe(["mystery filling"], { title: "Something new", instructions: [] });
-  assert.deepEqual(standardRecipeTags([], meal).filter(tag => ["vegetarian", "vegan"].includes(tag)), []);
+  for (const item of [meal, recipe(["green pesto"]), recipe(["parmesan"]), recipe(["special sauce"])]) {
+    assert.deepEqual(standardRecipeTags([], item).filter(tag => ["vegetarian", "vegan"].includes(tag)), ["vegetarian"]);
+    assert.ok(matchesRecipeFilters(item, { ...emptyRecipeFilters, diet: "vegetarian" }));
+  }
+  assert.ok(!displayRecipeTags({ ...meal, suppressedAutoTags:["vegetarian"] }).includes("vegetarian"));
   const plan = buildAutoDinnerPlan({ startDate: "2026-11-24", endDate: "2026-11-24", mode: "replace", recipes: [meal], plannedMeals: [], useUpIngredients: [], ingredientAliases: {}, peopleCount: 4 });
-  assert.equal(plan.entries[0].category, "other");
+  assert.equal(plan.entries[0].category, "vegetarian");
 });

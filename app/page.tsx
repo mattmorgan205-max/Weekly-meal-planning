@@ -122,6 +122,7 @@ import { installAutoAddedRecipePackV2 } from "@/lib/auto-added-recipes-v2";
 import { installAutoAddedRecipePackV3 } from "@/lib/auto-added-recipes-v3";
 import { installAutoAddedLunchPack } from "@/lib/auto-added-lunch-recipes";
 import { installReviewedCookbookPack } from "@/lib/reviewed-cookbook-recipes";
+import { upgradeSavedRecipeOptions } from "@/lib/saved-recipe-options";
 import { installGreenRoastingTinRecipePack } from "@/lib/green-roasting-tin-recipes";
 import { catalogRecipeForHousehold, recipeForCatalog, shouldReplaceRecipeWithCatalog, mergeEditedRecipe } from "@/lib/recipe-sync";
 import { getSupabaseClient } from "@/lib/supabase-client";
@@ -301,7 +302,7 @@ function isBundledGlobalRecipe(recipeId: string) {
 }
 
 function hydrateRecipe(recipe: Recipe): Recipe {
-  return {
+  return upgradeSavedRecipeOptions({
     ...recipe,
     visibility: recipe.visibility ?? "global",
     mealTypes: normalizeMealTypes(recipe.mealTypes, inferRecipeMealTypes(recipe)[0]),
@@ -320,7 +321,7 @@ function hydrateRecipe(recipe: Recipe): Recipe {
     }),
     source: recipe.source ?? recipe.sourceUrl,
     suppressedAutoTags: normalizeSuppressedAutomaticTags(recipe.suppressedAutoTags)
-  };
+  });
 }
 
 function hydratePlannedMeal(

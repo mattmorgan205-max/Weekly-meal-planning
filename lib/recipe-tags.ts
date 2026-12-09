@@ -37,8 +37,14 @@ export function inferredRecipeTags(recipe: TagRecipe) {
     .replace(/\bbeef(?:steak)? tomatoes\b|\bbeef(?:steak)? tomato\b/g, "tomatoes")
     .replace(/\blamb['\u2019]s lettuce\b/g, "lettuce")
     .replace(/\b(?:duck|hen|chicken) eggs?\b/g, "eggs");
-  const animalNames = names.filter(name => !isPlantSubstitute(name)).map(withoutPlantHomonyms);
-  const animalPresent = animalPatterns.some(([, pattern]) => animalNames.some(name => pattern.test(name)));
+  const meatPhrases = (text: string) => withoutPlantHomonyms(text.toLowerCase())
+    .split(/[,;/!.]|\b(?:and|or|with|then)\b/)
+    .map(part => part.trim())
+    .filter(part => !/\b(vegan|vegetarian|veggie|plant[- ]based|meat[- ]free|quorn|soya? mince|lentil mince)\b/.test(part));
+  const animalNames = names.flatMap(meatPhrases);
+  const mentionsMeat = (name: string) => animalPatterns.some(([, pattern]) => pattern.test(name)) ||
+    /\b(meat|meatballs?|sausages?|frankfurters?|pepperoni|seafood|shellfish|scallops?|shrimps?|oysters?|hake|plaice|halibut|pollock|whitebait|calamari|gelatine?|lard)\b/.test(name) ||
+    /^(?:(?:lean|diced|stewing|braising) )?(?:mince|steaks?)$/.test(name);
   const mainIngredients = animalNames.filter(name => !/\b(stock|broth|bouillon|sauce|gravy)\b/.test(name));
   for (const [tag, pattern] of animalPatterns) if (mainIngredients.some(name => pattern.test(name))) tags.push(tag);
   const ambiguous = /\b(steak|mince|burger|sausage|gelatine?|lard|suet|rennet|worcestershire|stock|broth|paste|sauce|pesto|parmesan)\b/;
@@ -46,10 +52,14 @@ export function inferredRecipeTags(recipe: TagRecipe) {
   const animalProduct = /\b(eggs?|milk|cream|butter|cheese|cheddar|mozzarella|ricotta|feta|halloumi|yogh?urt|honey|ghee)\b/;
   const knownPlant = (name: string) => isPlantSubstitute(name) || (plant.test(withoutPlantHomonyms(name)) && (!ambiguous.test(name) || /vegetable (stock|broth)|soy sauce|tomato (paste|sauce)|tamari/.test(name)));
   const complete = names.length > 0 && names.every(Boolean) && recipe.ingredients.every(row => row.confidence !== "low" || row.reviewed) && Boolean(recipe.instructions?.some(step => step.trim()));
-  const titleHasMeat = !isPlantSubstitute(recipe.title.toLowerCase()) && animalPatterns.some(([, pattern]) => pattern.test(withoutPlantHomonyms(recipe.title.toLowerCase())));
-  if (complete && !animalPresent && !titleHasMeat && names.every(name => knownPlant(name) || (animalProduct.test(name) && !ambiguous.test(name)))) {
+  // Vegetarian is a search default, not a guarantee about unspecified products.
+  // Vegan still needs positive evidence for every ingredient.
+  const meat = animalNames.some(mentionsMeat) || meatPhrases(recipe.title).some(mentionsMeat) ||
+    recipe.instructions?.some(step => meatPhrases(step).some(mentionsMeat)) ||
+    recipe.confirmedTags?.some(tag => tagGroups["Main ingredient"].includes(canonicalTag(tag)));
+  if (names.some(Boolean) && !meat) {
     tags.push("vegetarian");
-    if (names.every(name => knownPlant(name) && (!animalProduct.test(name) || isPlantSubstitute(name)))) tags.push("vegan");
+    if (complete && names.every(name => knownPlant(name) && (!animalProduct.test(name) || isPlantSubstitute(name)))) tags.push("vegan");
   }
   const title = recipe.title.toLowerCase();
   const dishRules: [string, RegExp][] = [["pasta", /\b(pasta|spaghetti|lasagn[ae]|macaroni|gnocchi|tagliatelle|penne|orzo|ravioli)\b/], ["rice / noodles", /\b(rice|risotto|noodles?|ramen|pilaf|biryani)\b/], ["curry", /\b(curry|d[ah]+l|korma|tikka masala)\b/], ["soup / stew", /\b(soup|stew|casserole|chilli con carne)\b/], ["salad", /\bsalad\b/], ["sandwich / wrap", /\b(sandwich\w*|wraps?|quesadillas?|tacos?|panini)\b/], ["pie", /\b(pie|tart|quiche)\b/], ["pizza / burger", /\b(pizza|burgers?)\b/]];

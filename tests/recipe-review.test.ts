@@ -1,11 +1,62 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { draftFromOcrText, ingredientChoiceGroups, plannedRecipeIngredients } from "../lib/domain";
+import { upgradeSavedRecipeOptions } from "../lib/saved-recipe-options";
+import { reviewedCookbookRecipes } from "../lib/reviewed-cookbook-recipes";
+import { autoAddedRecipes } from "../lib/auto-added-recipes";
 import { actionableImportWarnings } from "../lib/recipe-review";
 import { canonicalizeIngredientName, completedTotalMinutes, draftToRecipe, generateShoppingList, ingredientIncludedInShopping, parseIngredientLine, parseRecipeText, recipeToDraft, seedState, type Ingredient } from "../lib/domain";
 import { acknowledgeReviewIssues, draftStorageKey, ingredientIssues, ingredientReviewFields, readDraftArchive, reviewRecipe, upsertDraftArchive, type SavedRecipeDraft } from "../lib/recipe-review";
 
 const draft = () => parseRecipeText("Test soup\nServes 4\nIngredients\n500g carrots\nMethod\nRoast until tender.", "paste");
+test("saved options upgrade preserves edits, shopping overrides and IDs on every device", () => {
+  const primary: Ingredient = { ...parseIngredientLine("400g chicken or tofu"), quantity: 350,
+    canonicalName: "free range chicken", category: "Other", reviewed: true, shoppingIncluded: false, note: "use leftovers" };
+  const saved = { ...draftToRecipe(draft()), ingredientOptionsVersion: undefined, title: "My edited bowl",
+    ingredients: [primary, parseIngredientLine("100g rice or 80g noodles"), parseIngredientLine("4 flatbreads")],
+    sourceText: "Old title\nIngredients\n400g chicken or tofu\n2 eggs\nTo serve\n4 flatbreads\nMethod\nOld method.",
+    instructions: ["My method. Serve with salad."], favorite: true, tags:["family"], notes: "My notes" };
+  const before = JSON.stringify(saved);
+  const next = upgradeSavedRecipeOptions(saved);
+  assert.equal(JSON.stringify(saved), before);
+  assert.deepEqual(JSON.parse(JSON.stringify(next)), JSON.parse(JSON.stringify(upgradeSavedRecipeOptions(JSON.parse(before)))));
+  assert.equal(next, upgradeSavedRecipeOptions(next));
+  assert.deepEqual({ ...next, ingredientOptionsVersion: undefined, ingredients:saved.ingredients }, saved);
+  const [chicken, tofu, rice, noodles, flatbreads, salad] = next.ingredients;
+  assert.deepEqual(chicken, { ...primary, name: "chicken", role: "optional", choiceGroup: "chicken / tofu" });
+  assert.equal(tofu.quantity, 350); assert.equal(tofu.canonicalName, "tofu");
+  assert.equal(noodles.quantity, 80); assert.equal(rice.quantity, 100);
+  assert.equal(flatbreads.role, "side"); assert.equal(salad.role, "side");
+  assert.equal(next.ingredients.length, 6);
+  const meal = { peopleCount: 2, selectedIngredientIds: [tofu.id, rice.id] };
+  assert.deepEqual(plannedRecipeIngredients(next, meal).map(i => [i.name,i.quantity]), [["tofu",175],["rice",50]]);
+  const changed = { ...next, ingredients: next.ingredients.slice(0,-1) };
+  assert.equal(upgradeSavedRecipeOptions(changed), changed);
+});
+test("does not resurrect deleted ingredients or overwrite edited choices and sides", () => {
+  const existing = { ...draftToRecipe(draft()), ingredientOptionsVersion: undefined,
+    ingredients: [{ ...parseIngredientLine("400g chicken or tofu"), name:"tofu", canonicalName:"tofu" },
+      { ...parseIngredientLine("rice or noodles"), role:"side" as const },
+      { ...parseIngredientLine("cream or milk"), role:"optional" as const, choiceGroup:"Existing" },
+      parseIngredientLine("1 carrot, chopped or grated")],
+    sourceText: "Ingredients\n2 flatbreads\nMethod\nServe with flatbreads.", instructions:["Serve with flatbreads."] };
+  assert.equal(upgradeSavedRecipeOptions(existing), existing);
+  const explicitlyEdited = draftToRecipe({ ...draft(), ingredients:[parseIngredientLine("rice or noodles")] });
+  assert.equal(upgradeSavedRecipeOptions(explicitlyEdited), explicitlyEdited);
+});
+test("the bundled cookbook and note-based options are upgraded once", () => {
+  const recipes = [...reviewedCookbookRecipes, ...autoAddedRecipes].map(upgradeSavedRecipeOptions);
+  for (const item of recipes) {
+    assert.equal(upgradeSavedRecipeOptions(item), item);
+    assert.equal(new Set(item.ingredients.map(i => i.id)).size, item.ingredients.length);
+  }
+  const halloumi = recipes.find(r => r.id === "photo-20261006-09")!;
+  assert.ok(halloumi.ingredients.some(i => i.name === "halloumi" && i.role === "optional"));
+  assert.ok(halloumi.ingredients.some(i => i.name === "maple syrup" && i.role === "side"));
+  const burgers = recipes.find(r => r.id === "photo-20261006-15")!;
+  assert.deepEqual(burgers.ingredients.filter(i => i.choiceGroup).map(i => i.canonicalName), ["chicken stock", "boiling water"]);
+  assert.ok(recipes.some(r => r.ingredients.some(i => i.name === "noodles" && i.role === "side" && i.quantity === 300)));
+});
 test("generic URL alerts are hidden in legacy drafts while specific warnings remain", () => {
   const generic = [
     "This URL did not provide structured recipe data, so only likely recipe sections were imported.",
