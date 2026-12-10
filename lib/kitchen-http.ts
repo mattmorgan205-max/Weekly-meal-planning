@@ -1,5 +1,5 @@
 import { type AppState } from "./domain";
-import { applyKitchenAction, kitchenView, parseKitchenAction } from "./kitchen-dashboard";
+import { applyKitchenAction, KitchenItemConflict, kitchenView, parseKitchenAction } from "./kitchen-dashboard";
 
 export type KitchenRecord = { state: AppState; revision: number };
 export type KitchenStore = {
@@ -34,13 +34,13 @@ export async function serveKitchen(request: Request, store: KitchenStore) {
     return reply({ error: "Check the requested change." }, 400);
   }
   for (let attempt = 0; attempt < 3; attempt++) {
-    if (action.type !== "extra" && revision !== record.revision)
+    if ((action.type === "choose" || action.type === "swap") && revision !== record.revision)
       return reply({ error: "The plan changed. Review the latest dinners and try again." }, 409);
     let next;
     try {
       next = applyKitchenAction(record.state, action);
     } catch (error) {
-      return reply({ error: error instanceof Error ? error.message : "Change unavailable." }, 422);
+      return reply({ error: error instanceof Error ? error.message : "Change unavailable." }, error instanceof KitchenItemConflict ? 409 : 422);
     }
     if (next === record.state) return reply(kitchenView(record.state, record.revision, start));
     if (await store.write(record.revision, next)) return reply(kitchenView(next, record.revision + 1, start));

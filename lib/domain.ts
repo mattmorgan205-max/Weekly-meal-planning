@@ -121,6 +121,7 @@ export type CompletedShopReview = {
   completedAt: string;
   items: { id: string; name: string; displayQuantity: string; checked: boolean }[];
   dashboardItemIds?: string[];
+  dashboardRows?: ShoppingListItem[];
 };
 
 export type GuidedShop = {
@@ -161,6 +162,8 @@ export type KitchenShoppingRequest = {
   displayQuantity: string;
   shopId?: string;
   bought?: boolean;
+  removed?: boolean;
+  lastEditId?: string;
 };
 
 export type ShoppingListItem = {

@@ -1,5 +1,6 @@
-import { addDays, formatDateKey, type AppState, type PlannedMeal } from "./domain";
-import { reconcileKitchenShopping, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, shopDates } from "./guided-shop";
+import { createHash } from "node:crypto";
+import { addDays, formatDateKey, type AppState, type KitchenShoppingRequest, type PlannedMeal, type ShoppingListItem } from "./domain";
+import { reconcileKitchenShopping, reviseKitchenShoppingItem, isKitchenExtra, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, shopDates } from "./guided-shop";
 import { placeGuidedMeal } from "./guided-planning";
 import { createManualShoppingItemFromLine } from "./shopping-extras";
 
@@ -7,7 +8,22 @@ const keyPattern = /^[a-zA-Z0-9_-]{1,100}$/;
 export type KitchenAction =
   | { type: "choose"; date: string; recipe: string }
   | { type: "swap"; first: string; second: string }
-  | { type: "extra"; line: string; requestId: string };
+  | { type: "extra"; line: string; requestId: string }
+  | { type: "editExtra"; id: string; version: string; line: string; requestId: string }
+  | { type: "deleteExtra"; id: string; version: string };
+
+const validLine = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0 && value.trim().length <= 180;
+const validRequestId = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{32}$/i.test(value);
+
+// Only the item being edited needs to match what the screen last saw.
+function extraVersion(request: KitchenShoppingRequest, row: ShoppingListItem) {
+  const fields = [row.id, request.name, request.displayQuantity, request.lastEditId,
+    row.name, row.displayQuantity, row.quantity, row.unit, row.category];
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
+
+export class KitchenItemConflict extends Error {}
 
 export function parseKitchenAction(input: unknown): KitchenAction {
   if (input && typeof input === "object") {
@@ -17,15 +33,13 @@ export function parseKitchenAction(input: unknown): KitchenAction {
       return { type: "choose", date: a.date, recipe: a.recipe };
     if (a.type === "swap" && id(a.first) && id(a.second) && a.first !== a.second)
       return { type: "swap", first: a.first, second: a.second };
-    if (
-      a.type === "extra" &&
-      typeof a.line === "string" &&
-      a.line.trim().length > 0 &&
-      a.line.trim().length <= 180 &&
-      typeof a.requestId === "string" &&
-      /^[0-9a-f]{32}$/i.test(a.requestId)
-    )
+    if (a.type === "extra" && validLine(a.line) && validRequestId(a.requestId))
       return { type: "extra", line: a.line.trim(), requestId: a.requestId.toLowerCase() };
+    if (typeof a.id === "string" && isKitchenExtra(a.id) && typeof a.version === "string" && /^[a-f0-9]{64}$/.test(a.version)) {
+      if (a.type === "deleteExtra") return { type: "deleteExtra", id: a.id, version: a.version };
+      if (a.type === "editExtra" && validLine(a.line) && validRequestId(a.requestId))
+        return { type: "editExtra", id: a.id, version: a.version, line: a.line.trim(), requestId: a.requestId.toLowerCase() };
+    }
   }
   throw new Error("Check the dinner or shopping item and try again.");
 }
@@ -35,6 +49,8 @@ function kitchenDinner(meal: PlannedMeal) {
 }
 
 export function kitchenView(state: AppState, revision: number, start: string) {
+  state = reconcileKitchenShopping(state);
+  const shoppingRows = new Map(state.manualShoppingItems.map(row => [row.id, row]));
   const dates = Array.from({ length: 7 }, (_, n) => formatDateKey(addDays(new Date(start + "T12:00:00"), n)));
   const recipes = state.recipes.filter((recipe) => recipe.mealTypes.includes("dinner"));
   const byId = new Map(state.recipes.map((recipe) => [recipe.id, recipe.title]));
@@ -66,7 +82,9 @@ export function kitchenView(state: AppState, revision: number, start: string) {
           .map(dinnerDay)
       : [],
     recipes: recipes.map((r) => ({ id: r.id, title: r.title })).sort((a, b) => a.title.localeCompare(b.title)),
-    extras: kitchenShoppingList(state),
+    extras: kitchenShoppingList(state).map(extra => ({
+      ...extra, version: extraVersion(state.kitchenShoppingRequests![extra.id], shoppingRows.get(extra.id)!),
+    })),
   };
 }
 
@@ -78,6 +96,26 @@ export function applyKitchenAction(state: AppState, action: KitchenAction): AppS
     const item = createManualShoppingItemFromLine(action.line);
     if (!item) throw new Error("Enter a shopping item.");
     return reconcileKitchenShopping({ ...state, manualShoppingItems: [...state.manualShoppingItems, { ...item, id }] });
+  }
+  if (action.type === "editExtra" || action.type === "deleteExtra") {
+    if (!isKitchenExtra(action.id)) throw new Error("Choose a dashboard shopping item.");
+    const current = reconcileKitchenShopping(state);
+    const request = current.kitchenShoppingRequests?.[action.id];
+    if (action.type === "deleteExtra" && request?.removed) return current;
+    if (!request || request.bought || request.removed)
+      throw new KitchenItemConflict("This item is no longer on the shopping list.");
+    if (action.type === "editExtra" && request.lastEditId === action.requestId) return current;
+    const row = current.manualShoppingItems.find(item => item.id === action.id);
+    if (!row || extraVersion(request, row) !== action.version)
+      throw new KitchenItemConflict("This item changed. Close and reopen it to see the latest version.");
+    if (action.type === "deleteExtra") return reviseKitchenShoppingItem(current, row.id, { ...request, removed: true });
+    const parsed = createManualShoppingItemFromLine(action.line);
+    if (!parsed) throw new Error("Enter a shopping item.");
+    const replacement = { ...row, name: parsed.name, canonicalName: parsed.canonicalName, quantity: parsed.quantity,
+      displayQuantity: parsed.displayQuantity, unit: parsed.unit, checked: false,
+      category: row.canonicalName === parsed.canonicalName ? row.category : parsed.category };
+    return reviseKitchenShoppingItem(current, row.id, { ...request,
+      name: parsed.name, displayQuantity: parsed.displayQuantity, lastEditId: action.requestId }, replacement);
   }
   if (!shop) throw new Error("Start a weekly shop in Weekwise first.");
   const dates = shopDates(shop.startDate, shop.endDate);

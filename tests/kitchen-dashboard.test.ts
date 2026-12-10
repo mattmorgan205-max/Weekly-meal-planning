@@ -182,7 +182,7 @@ test("only wall requests are returned, with their original text, even after Week
   const request = {type: "extra", line: "2 lemons", requestId: "1".repeat(32)} as const;
   state = applyKitchenAction(state, request);
   const row = state.manualShoppingItems[0];
-  const kitchen = (s: AppState) => kitchenView(s, 1, "2026-12-07").extras;
+  const kitchen = (s: AppState) => kitchenView(s, 1, "2026-12-07").extras.map(({id, name, quantity}) => ({id, name, quantity}));
   const original = kitchen(state);
   state.manualShoppingItems = [{...row, name: "Changed in Weekwise"}, {...row, id: "manual_native", name: "Weekwise only"}];
   assert.deepEqual(kitchen(state), original);
@@ -315,4 +315,92 @@ test("older dated, queued and receipt-only dashboard extras stay visible across 
     assert.deepEqual(addedShopExtras(s, s.guidedShop!).map(i => i.id).sort(), remaining);
     assert.deepEqual(s.completedShopReviews, migrated.completedShopReviews);
   }
+});
+
+test("edits keep a dashboard item's identity and clear old basket ticks; deletion survives retries and shop changes", () => {
+  let state = household();
+  const add = { type: "extra", line: "2 lemons", requestId: "1".repeat(32) } as const;
+  state = applyKitchenAction(state, add);
+  const view = (s: AppState) => kitchenView(s, 1, "2026-12-07").extras;
+  const first = view(state)[0];
+  state = setBasketItem(state, first.id, true);
+  const edit = { type: "editExtra", id: first.id, version: first.version, line: "3 limes", requestId: "2".repeat(32) } as const;
+  assert.deepEqual(parseKitchenAction(edit), edit);
+  state = applyKitchenAction(state, edit);
+  assert.equal(applyKitchenAction(state, edit), state);
+  const changed = view(state)[0];
+  assert.equal(changed.id, first.id);
+  assert.equal(changed.name.toLowerCase(), "limes");
+  assert.equal(changed.quantity, "3 item");
+  assert.notEqual(changed.version, first.version);
+  assert.equal(state.guidedShop!.basketChecks[first.id], undefined);
+  assert.deepEqual(addedShopExtras(state, state.guidedShop!).map(i => i.id), [first.id]);
+  assert.equal(requiredShopItems(state, state.guidedShop!).find(i => i.id === first.id)?.quantity, 3);
+  const remove = { type: "deleteExtra", id: first.id, version: changed.version } as const;
+  assert.deepEqual(parseKitchenAction(remove), remove);
+  assert.throws(() => applyKitchenAction(state, { ...remove, version: first.version }), /changed/);
+  assert.throws(() => parseKitchenAction({ ...remove, id: "manual_weekwise" }));
+  assert.throws(() => parseKitchenAction({ ...edit, line: " " }));
+  assert.throws(() => parseKitchenAction({ ...edit, version: undefined }));
+  const oldRow = state.manualShoppingItems[0];
+  state = applyKitchenAction(state, remove);
+  assert.equal(applyKitchenAction(state, remove), state);
+  assert.equal(applyKitchenAction(state, add), state);
+  assert.throws(() => applyKitchenAction(state, edit), /no longer/);
+  const reopened = startNextShop({ ...state, manualShoppingItems: [oldRow] }, "2026-12-20", "2026-12-26");
+  assert.deepEqual(view(reopened), []);
+  assert.ok(!addedShopExtras(reopened, reopened.guidedShop!).some(i => i.id === first.id));
+  assert.ok(!requiredShopItems(reopened, reopened.guidedShop!).some(i => i.id === first.id));
+});
+
+test("withdrawals and edits between shops preserve the previous reviewed basket and purchased requests", () => {
+  let state = household();
+  for (const [key, line] of [["1","Oats"],["2","Bread"],["3","Tea"]]) {
+    state = applyKitchenAction(state, {type:"extra", line, requestId:key.repeat(32)});
+  }
+  const read = (s: AppState) => kitchenView(s, 1, "2026-12-07").extras;
+  const [oats, bread, tea] = read(state);
+  state = finishShopping(setBasketItem(state, tea.id, true), "2026-12-19T14:00:00Z");
+  const original = resolveShop(requiredShopItems(state, state.guidedShop!), state.guidedShop!);
+  const history = state.completedShopReviews![state.guidedShop!.id].items;
+  state = applyKitchenAction(state, {type:"editExtra", id:oats.id, version:oats.version, line:"Porridge", requestId:"e".repeat(32)});
+  state = applyKitchenAction(state, {type:"deleteExtra", id:bread.id, version:bread.version});
+  assert.deepEqual(read(state).map(i => i.name.toLowerCase()), ["porridge"]);
+  assert.deepEqual(state.completedShopReviews![state.guidedShop!.id].items, history);
+  assert.deepEqual(resolveShop(requiredShopItems(state, state.guidedShop!), state.guidedShop!), original);
+  assert.deepEqual(addedShopExtras(state, state.guidedShop!).map(i => i.name.toLowerCase()), ["porridge"]);
+  assert.throws(() => applyKitchenAction(state, {type:"deleteExtra", id:tea.id, version:tea.version}), /no longer/);
+});
+
+test("the API retries unrelated household writes and rejects a concurrent change to the same ingredient", async () => {
+  let state = applyKitchenAction(household(), { type: "extra", line: "Salt", requestId: "1".repeat(32) });
+  const original = kitchenView(state, 1, "2026-12-07").extras[0];
+  let revision = 1;
+  let race = true;
+  const store: KitchenStore = {
+    read: async () => ({state, revision}),
+    write: async (expected, next) => {
+      if (race) {
+        race = false;
+        state = applyKitchenAction(state, {type: "extra", line: "Soap", requestId: "2".repeat(32)});
+        revision++;
+        return false;
+      }
+      assert.equal(expected, revision);
+      state = next;
+      revision++;
+      return true;
+    },
+  };
+  const send = (body: unknown) => serveKitchen(new Request("https://sample.invalid/api/kitchen?start=2026-12-07", {
+    method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify(body),
+  }), store);
+  const edit = {type:"editExtra", id:original.id, version:original.version, line:"Pepper", requestId:"3".repeat(32), revision:1};
+  assert.equal((await send(edit)).status, 200);
+  assert.equal((await send(edit)).status, 200);
+  assert.equal((await send({type:"deleteExtra", id:original.id, version:original.version, revision:1})).status, 409);
+  const visible = kitchenView(state, revision, "2026-12-07").extras;
+  assert.deepEqual(visible.map(i => i.name.toLowerCase()), ["pepper","soap"]);
+  state = {...state, manualShoppingItems: state.manualShoppingItems.map(row => row.id === original.id ? {...row, name:"White pepper"} : row)};
+  assert.equal((await send({...edit, version:visible[0].version, requestId:"4".repeat(32)})).status, 409);
 });

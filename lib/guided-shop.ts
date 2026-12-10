@@ -1,7 +1,7 @@
 import {
   addDays, createId, displayQuantity, formatDateKey, generateShoppingList, normalizeUnit, recordCompletedShoppingList,
   type AppState, type DinnerAttendance, type GuidedShop,
-  type HouseholdDiner, type PlannedMeal, type Recipe, type ShoppingListItem, type ShoppingIngredientSource, type ShoppingCorrection, type SupplyCheck, type Weekday
+  type KitchenShoppingRequest, type HouseholdDiner, type PlannedMeal, type Recipe, type ShoppingListItem, type ShoppingIngredientSource, type ShoppingCorrection, type SupplyCheck, type Weekday
 } from "./domain";
 import { createManualShoppingItemFromLine } from "./shopping-extras";
 import { snackShoppingMeals } from "./snacks";
@@ -160,7 +160,7 @@ export function reconcileKitchenShopping(state: AppState): AppState {
   }
   const restored: ShoppingListItem[] = [];
   for (const [id, request] of Object.entries(requests)) {
-    if (request.bought || rows.has(id)) continue;
+    if (request.bought || request.removed || rows.has(id)) continue;
     const row = createManualShoppingItemFromLine([request.displayQuantity, request.name].filter(Boolean).join(" "));
     if (row) restored.push({ ...row, id, name: request.name, displayQuantity: request.displayQuantity });
   }
@@ -178,7 +178,28 @@ export function reconcileKitchenShopping(state: AppState): AppState {
 export function kitchenShoppingList(state: AppState) {
   const current = reconcileKitchenShopping(state);
   return Object.entries(current.kitchenShoppingRequests ?? {}).flatMap(([id, item]) =>
-    item.bought ? [] : [{ id, name: item.name, quantity: item.displayQuantity }]);
+    item.bought || item.removed ? [] : [{ id, name: item.name, quantity: item.displayQuantity }]);
+}
+
+// A closed basket must keep the label and quantity that were reviewed, even when
+// an outstanding household request is edited or withdrawn after that shop.
+export function reviseKitchenShoppingItem(state: AppState, id: string, receipt: KitchenShoppingRequest, replacement?: ShoppingListItem): AppState {
+  const shop = state.guidedShop;
+  let reviews = state.completedShopReviews;
+  const archived = shop?.completedAt ? reviews?.[shop.id] : undefined;
+  if (archived?.dashboardItemIds?.includes(id) && !archived.dashboardRows) {
+    const included = new Set(archived.dashboardItemIds);
+    reviews = { ...reviews, [shop!.id]: {
+      ...archived, dashboardRows: state.manualShoppingItems.filter(row => included.has(row.id)),
+    } };
+  }
+  const manualShoppingItems = replacement
+    ? state.manualShoppingItems.map(row => row.id === id ? replacement : row)
+    : state.manualShoppingItems.filter(row => row.id !== id);
+  const next = { ...state, manualShoppingItems, completedShopReviews: reviews,
+    kitchenShoppingRequests: { ...state.kitchenShoppingRequests, [id]: receipt } };
+  if (!shop || shop.completedAt) return next;
+  return reconcileShopEdit(next, shop, shopRangeKey(shop), requiredShopItems(state, shop), requiredShopItems(next, shop));
 }
 
 function recordCompletedBasket(state: AppState, shop: GuidedShop, completedAt: string): AppState {
@@ -230,12 +251,16 @@ export function nextKitchenReview(state: AppState): AppState | null {
 function shoppingItemsForMeals(state: AppState, shop: GuidedShop, meals: PlannedMeal[], outstandingExtras = false) {
   const range = shopRangeKey(shop);
   const hidden = Object.fromEntries(Object.entries(state.hiddenShoppingItems).filter(([key]) => key.startsWith(`${range}__`)).map(([key, value]) => [key.slice(range.length + 2), value]));
+  const archivedRows = shop.completedAt && !outstandingExtras ? state.completedShopReviews?.[shop.id]?.dashboardRows : undefined;
+  const manualRows = archivedRows
+    ? [...state.manualShoppingItems.filter(row => !isKitchenExtra(row.id)), ...archivedRows]
+    : state.manualShoppingItems;
   return generateShoppingList(state.recipes, meals,
     { ...state.settings, includeStaples: true }, {}, hidden,
-    state.manualShoppingItems.filter(item => {
+    manualRows.filter(item => {
       if (!isKitchenExtra(item.id)) return item.shoppingRangeKey === range;
       const request = state.kitchenShoppingRequests?.[item.id];
-      if (outstandingExtras || !shop.completedAt) return !request?.bought;
+      if (outstandingExtras || !shop.completedAt) return !request?.bought && !request?.removed;
       const archivedIds = state.completedShopReviews?.[shop.id]?.dashboardItemIds;
       if (archivedIds) return archivedIds.includes(item.id);
       return item.shoppingRangeKey === range && (!request?.bought || request.shopId === shop.id);
