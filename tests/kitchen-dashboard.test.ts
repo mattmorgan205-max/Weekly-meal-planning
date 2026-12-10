@@ -404,3 +404,45 @@ test("the API retries unrelated household writes and rejects a concurrent change
   state = {...state, manualShoppingItems: state.manualShoppingItems.map(row => row.id === original.id ? {...row, name:"White pepper"} : row)};
   assert.equal((await send({...edit, version:visible[0].version, requestId:"4".repeat(32)})).status, 409);
 });
+
+test("a planned dinner card uses Weekwise portions, selected sides and the saved method without modifying the household", async () => {
+  const state = household();
+  const recipe = state.recipes.find(r => r.id === "recipe_traybake")!;
+  recipe.ingredients.push({id:"opt", name:"peas", category:"Produce", role:"optional"});
+  recipe.instructions = [" Toss on a tray. ", "Add cooking instructions.", "Roast until done."];
+  recipe.photoDataUrl = "private photo";
+  state.plannedMeals[0].extraSideIngredients = [{id:"side", quantity:50, unit:"g", name:"salad", category:"Produce"}];
+  const start = "2026-12-07";
+  const store: KitchenStore = { read: async () => ({state, revision:4}), write: async () => assert.fail("A recipe read cannot write") };
+  const read = (fields = {}) => serveKitchen(new Request("https://sample.invalid/api/kitchen?start="+start, {
+    method:"POST", headers:{"content-type":"application/json"},
+    body: JSON.stringify({type:"recipeCard", date:"2026-12-10", mealId:"first", recipeId:recipe.id, ...fields}),
+  }), store);
+  const week = kitchenView(state, 4, start);
+  assert.equal(week.days[3].meals[0].recipeId, recipe.id);
+  assert.equal(week.days[3].meals[1].recipeId, null);
+  const response = await read();
+  assert.equal(response.status, 200);
+  const card = await response.json();
+  assert.equal(card.plannedPortions, 3);
+  assert.equal(card.baseServings, 4);
+  assert.equal(card.minutes, 60);
+  assert.ok(card.ingredients.includes("6 chicken thighs"));
+  assert.ok(card.ingredients.includes("50 g salad"));
+  assert.ok(!card.ingredients.includes("peas"));
+  assert.deepEqual(card.steps, ["Toss on a tray.", "Roast until done."]);
+  assert.equal(card.photoDataUrl, undefined);
+  assert.equal(card.sessionKey, (await (await read()).json()).sessionKey);
+  for (const fields of [{mealId:"side"}, {recipeId:"recipe_lentil_ragu"}, {date:"2026-12-11"}, {date:"2026-12-18"}]) {
+    assert.equal((await read(fields)).status, 409);
+  }
+  assert.equal((await read({mealId:12})).status, 400);
+  state.plannedMeals[0].peopleCount = 0;
+  state.plannedMeals[0].notes = "Leftovers";
+  recipe.instructions = ["Review the photo for instructions."];
+  const original = await (await read()).json();
+  assert.equal(original.plannedPortions, null);
+  assert.ok(original.ingredients.includes("8 chicken thighs"));
+  assert.deepEqual(original.steps, []);
+  assert.notEqual(original.sessionKey, card.sessionKey);
+});

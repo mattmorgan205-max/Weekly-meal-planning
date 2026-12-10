@@ -2,6 +2,8 @@
 
 The kitchen API exposes dinner choices, planned dinners and manual shopping extras for one configured household. Weekwise owns the data. The dashboard can choose a recipe for an empty evening, swap two planned dinners, and add an extra. The full recipe library, private images, invitations and retailer controls stay in Weekwise.
 
+Tap a planned dinner on Home or Meals to read its Weekwise recipe card and start **Cooking mode**. With multiple dishes, select the one you want. The screen fetches that dish on demand through the household pairing. Ingredients use the planned portions, alternatives and sides. For leftovers or zero planned portions the card shows the original recipe yield. **Swap dinners** remains available in the card for editable evenings.
+
 ## Try the Mac preview
 
 Run `npm ci` in the feature checkout, then `WEEKWISE_KITCHEN_FIXTURE=1 npm run dev -- --webpack --hostname 127.0.0.1 --port 3018`. Open [the test household](http://127.0.0.1:3018/?kitchen-demo=1). Use the ByteHomeDash Weekwise preview on port 8767 for the wall. The test server holds a synthetic household in memory. Browser refreshes keep shared changes. Restarting the Weekwise process starts a new sample week. Use an isolated checkout without production environment files for this preview.

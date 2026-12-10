@@ -1,5 +1,5 @@
 import { type AppState } from "./domain";
-import { applyKitchenAction, KitchenItemConflict, kitchenView, parseKitchenAction } from "./kitchen-dashboard";
+import { applyKitchenAction, KitchenItemConflict, kitchenRecipeCard, kitchenView, parseKitchenAction } from "./kitchen-dashboard";
 
 export type KitchenRecord = { state: AppState; revision: number };
 export type KitchenStore = {
@@ -27,6 +27,14 @@ export async function serveKitchen(request: Request, store: KitchenStore) {
   let action, revision;
   try {
     const body = JSON.parse(raw);
+    if (body?.type === "recipeCard") {
+      const { date, mealId, recipeId } = body;
+      if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          typeof mealId !== "string" || !mealId || typeof recipeId !== "string" || !recipeId)
+        return reply({ error: "Choose a planned dinner." }, 400);
+      const card = kitchenRecipeCard(record.state, start, date, mealId, recipeId);
+      return card ? reply(card) : reply({ error: "This dinner has changed. Reopen it from the dashboard." }, 409);
+    }
     action = parseKitchenAction(body);
     revision = body.revision;
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error();

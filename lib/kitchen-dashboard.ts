@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { addDays, formatDateKey, type AppState, type KitchenShoppingRequest, type PlannedMeal, type ShoppingListItem } from "./domain";
+import { addDays, cookingQuantity, formatDateKey, plannedRecipeIngredients, totalRecipeMinutes, type Ingredient, type AppState, type KitchenShoppingRequest, type PlannedMeal, type ShoppingListItem } from "./domain";
 import { reconcileKitchenShopping, reviseKitchenShoppingItem, isKitchenExtra, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, shopDates } from "./guided-shop";
 import { placeGuidedMeal } from "./guided-planning";
 import { createManualShoppingItemFromLine } from "./shopping-extras";
@@ -48,6 +48,38 @@ function kitchenDinner(meal: PlannedMeal) {
   return meal.slot === "dinner" && meal.notes !== "Guided dinner status";
 }
 
+function ingredientLine(ingredient: Ingredient) {
+  const quantity = ingredient.quantity == null ? "" : cookingQuantity(ingredient.quantity);
+  const unit = ingredient.unit === "item" ? "" : ingredient.unit;
+  const pack = ingredient.packSize && ingredient.packUnit ? `(${ingredient.packSize} ${ingredient.packUnit} each)` : "";
+  const line = [quantity, unit, pack, ingredient.name].filter(Boolean).join(" ");
+  const normal = (value?: string) => value?.trim().toLowerCase().replace(/\s+/g, " ");
+  const note = ingredient.note?.trim();
+  return note && ![line, ingredient.name, ingredient.originalLine].some(text => normal(text) === normal(note))
+    ? `${line} · ${note}` : line;
+}
+
+// A wall screen can read the recipe attached to the dinner it selected. A read
+// never switches to another recipe if a household member has changed that plan.
+export function kitchenRecipeCard(state: AppState, start: string, date: string, mealId: string, recipeId: string) {
+  const end = formatDateKey(addDays(new Date(start + "T12:00:00"), 6));
+  if (date < start || date > end) return null;
+  const meal = state.plannedMeals.find(m => m.id === mealId && m.date === date && m.recipeId === recipeId && kitchenDinner(m));
+  const recipe = meal && state.recipes.find(r => r.id === recipeId);
+  if (!meal || !recipe) return null;
+  const planned = meal.peopleCount > 0;
+  const ingredients = planned ? plannedRecipeIngredients(recipe, meal) : recipe.ingredients;
+  const card = {
+    title: recipe.title, baseServings: recipe.servings, plannedPortions: planned ? meal.peopleCount : null,
+    minutes: totalRecipeMinutes(recipe) || null,
+    ingredients: ingredients.map(ingredientLine),
+    steps: recipe.instructions.map(text => text.trim()).filter(text => text && !/^(?:add cooking instructions\.?|review the photo.*)$/i.test(text)),
+    notes: recipe.notes?.trim() || null,
+  };
+  const signature = createHash("sha256").update(JSON.stringify([meal.id, recipe.id, card])).digest("hex");
+  return { ...card, sessionKey: "weekwise:" + signature };
+}
+
 export function kitchenView(state: AppState, revision: number, start: string) {
   state = reconcileKitchenShopping(state);
   const shoppingRows = new Map(state.manualShoppingItems.map(row => [row.id, row]));
@@ -65,6 +97,7 @@ export function kitchenView(state: AppState, revision: number, start: string) {
         .filter((m) => m.date === date && kitchenDinner(m))
         .map((m) => ({
           id: m.id,
+          recipeId: m.recipeId && byId.has(m.recipeId) ? m.recipeId : null,
           title: (m.recipeId && byId.get(m.recipeId)) || m.manualTitle || "Unavailable recipe",
           portions: m.peopleCount,
           leftover: m.notes === "Leftovers",
