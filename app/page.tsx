@@ -148,7 +148,7 @@ import { createManualShoppingItemFromLine, oldestShoppingAddFirst } from "@/lib/
 import { addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
 import type { DinnerAttendance, GuidedShop, SupplyCheck } from "@/lib/domain";
 import { ingredientIncludedInShopping } from "@/lib/domain";
-import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
+import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, applyReviewSuggestion, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
 import { completedTotalMinutes } from "@/lib/domain";
 import { actionableImportWarnings } from "@/lib/recipe-review";
 import { RecipeSaveDialog } from "@/components/recipe-save-dialog";
@@ -5320,7 +5320,7 @@ function AddRecipeView({
     );
   const checks = reviewRecipe({ ...draft, ingredients: draft.ingredients.map(row => ({
     ...row, measurementSystem: measurementSystem ?? row.measurementSystem
-  })) }, recipes, editingRecipeId, excludedShoppingIngredients);
+  })) }, recipes, editingRecipeId, excludedShoppingIngredients, ingredientAliases);
   const issues = manualEntry && !saveAttempted
     ? checks.filter(issue => !["title", "ingredients", "method"].includes(issue.key) && !issue.key.endsWith(":name"))
     : checks;
@@ -5329,6 +5329,12 @@ function AddRecipeView({
   const initialFilter = !manualEntry && !editingRecipeId && flagged.size ? "needs-review" : "all";
   const [ingredientFilter, setIngredientFilter] = useState<"all" | "needs-review" | "reviewed">(initialFilter);
   const reviewedCount = draft.ingredients.filter(ingredient => ingredient.reviewed).length;
+  function suggestionAction(issue: ReviewIssue) {
+    const value = issue.proposal?.after ?? (issue.fix?.field === "totalMinutes" ? issue.fix.value + " mins (prep + cook)" : issue.fix?.value);
+    if (value === undefined) return null;
+    return <button type="button" className="text-button" onClick={() => setDraft(current =>
+      applyReviewSuggestion(current, issue, excludedShoppingIngredients, ingredientAliases))}><Check size={15} />Apply: {value}</button>;
+  }
   function acknowledgeChecks(checks: ReviewIssue[], clearWarnings = false) {
     setDraft(current => ({ ...current, warnings: clearWarnings ? [] : current.warnings,
       reviewAcknowledgements: acknowledgeReviewIssues({ ...current, ingredients: current.ingredients.map(row => ({ ...row, measurementSystem: measurementSystem ?? row.measurementSystem })) }, checks).reviewAcknowledgements }));
@@ -5577,7 +5583,18 @@ function AddRecipeView({
           setDraft={setDraft} issues={issues} excluded={excludedShoppingIngredients} />}
         {!showPhotoCheck && checkButton}
         {(manualChecks.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(manualChecks, true)}><Check size={16} />Mark all review notes checked</button>}
-        {manualChecks.length > 0 && <details className="recipe-issues" open={manualChecks.some(issue => issue.blocking) || undefined}><summary>Review checks ({manualChecks.length})</summary>{manualChecks.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
+        {manualChecks.length > 0 && <details className="recipe-issues" open={manualChecks.some(issue => issue.blocking || issue.fix) || undefined}>
+          <summary>Review checks ({manualChecks.length})</summary>
+          {manualChecks.map(issue => {
+            const name = draft.ingredients.find(row => row.id === issue.ingredientId)?.name;
+            return <div key={issue.key}>
+              {name && <strong>{name}: </strong>}{issue.blocking ? "Required: " : ""}{issue.message}
+              {suggestionAction(issue)}
+              {issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}
+              {!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}
+            </div>;
+          })}
+        </details>}
 
         {visibleWarnings.length > 0 && (
           <div className="warning-list">
@@ -5887,7 +5904,7 @@ function AddRecipeView({
 	                    Imported line{ingredient.originalLine ? `: ${ingredient.originalLine}` : ""}
 	                  </small>
 	                )}
-                    {flagged.has(ingredient.id) && <ul className="ingredient-field-checks">{issues.filter(issue => issue.ingredientId === ingredient.id).map(issue => <li key={issue.key}>{issue.message}</li>)}</ul>}
+                    {flagged.has(ingredient.id) && <ul className="ingredient-field-checks">{issues.filter(issue => issue.ingredientId === ingredient.id).map(issue => <li key={issue.key}>{issue.message} {suggestionAction(issue)}</li>)}</ul>}
 	              </div>
                   );
                 })}
@@ -5915,7 +5932,7 @@ function AddRecipeView({
           </div>
         </div>
       </section>
-      {confirmSave && <RecipeSaveDialog draft={draft} issues={issues} editing={Boolean(editingRecipeId)} busy={Boolean(importStatus)} onClose={() => setConfirmSave(false)} onEditMethod={() => {
+      {confirmSave && <RecipeSaveDialog draft={draft} issues={issues} suggestionAction={suggestionAction} editing={Boolean(editingRecipeId)} busy={Boolean(importStatus)} onClose={() => setConfirmSave(false)} onEditMethod={() => {
         setConfirmSave(false);
         if (!draft.instructions.length) onAddInstruction();
         requestAnimationFrame(() => {

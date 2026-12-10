@@ -4,7 +4,7 @@ import { draftFromOcrText, ingredientChoiceGroups, plannedRecipeIngredients } fr
 import { upgradeSavedRecipeOptions } from "../lib/saved-recipe-options";
 import { reviewedCookbookRecipes } from "../lib/reviewed-cookbook-recipes";
 import { autoAddedRecipes } from "../lib/auto-added-recipes";
-import { actionableImportWarnings } from "../lib/recipe-review";
+import { actionableImportWarnings, applyReviewSuggestion } from "../lib/recipe-review";
 import { canonicalizeIngredientName, completedTotalMinutes, draftToRecipe, generateShoppingList, ingredientIncludedInShopping, parseIngredientLine, parseRecipeText, recipeToDraft, seedState, type Ingredient } from "../lib/domain";
 import { acknowledgeReviewIssues, draftStorageKey, ingredientIssues, ingredientReviewFields, readDraftArchive, reviewRecipe, upsertDraftArchive, type SavedRecipeDraft } from "../lib/recipe-review";
 
@@ -51,6 +51,37 @@ test("uncertain shopping fields are highlighted, correctable and dismissible wit
   assert.deepEqual(ingredientIssues({ ...unknown, category: "Produce" }), []);
   const mismatch = { ...parseIngredientLine("2 tbsp fish sauce"), category: "Meat & Fish" as const };
   assert.ok(ingredientReviewFields(ingredientIssues(mismatch), mismatch.id).has("category"));
+});
+
+test("editing a saved recipe: apply each local correction without dismissing other checks or saving over newer edits", () => {
+  const original = recipeToDraft(draftToRecipe(draft()));
+  const row = { ...original.ingredients[0], category: "Other" as const, canonicalName: "carrot roughly chopped", note: "Use the whole carrot" };
+  const source = { ...original, ingredients: [row], prepMinutes: 5, cookMinutes: 15, totalMinutes: 2 };
+  const aliases = { carrot: "fresh carrot" };
+  const issues = reviewRecipe(source, [], null, [], aliases);
+  const category = issues.find(i => i.fix?.field === "category")!;
+  const name = issues.find(i => i.fix?.field === "canonicalName")!;
+  const time = issues.find(i => i.fix?.field === "totalMinutes")!;
+  assert.equal(category.fix?.value, "Produce");
+  assert.equal(name.fix?.value, "fresh carrot");
+  assert.equal(time.fix?.value, 20);
+  const categorized = applyReviewSuggestion(source, category, [], aliases);
+  assert.deepEqual(categorized.ingredients[0], { ...row, category: "Produce" });
+  assert.equal(applyReviewSuggestion(categorized, category, [], aliases), categorized);
+  const renamed = applyReviewSuggestion(categorized, name, [], aliases);
+  assert.equal(renamed.ingredients[0].canonicalName, "fresh carrot");
+  assert.equal(reviewRecipe(renamed).length, 1);
+  const done = applyReviewSuggestion(renamed, time);
+  assert.equal(done.totalMinutes, 20);
+  assert.equal(source.totalMinutes, 2);
+  assert.deepEqual(reviewRecipe(recipeToDraft(draftToRecipe(done))), []);
+  const edited = { ...source, cookMinutes: 30 };
+  assert.equal(applyReviewSuggestion(edited, time), edited);
+  const excluded = { ...source, ingredients: [{ ...row, shoppingIncluded: false }] };
+  assert.equal(applyReviewSuggestion(excluded, category), excluded);
+  const uncertain = reviewRecipe({ ...draft(), ingredients: [parseIngredientLine("100g mystery greens")], instructions: [] });
+  assert(uncertain.some(i => i.key === "method") && uncertain.some(i => i.key.endsWith(":category")));
+  assert(uncertain.every(i => !i.fix && !i.proposal));
 });
 
 test("saved options upgrade preserves edits, shopping overrides and IDs on every device", () => {

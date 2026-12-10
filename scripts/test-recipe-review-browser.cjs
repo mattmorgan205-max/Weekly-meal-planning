@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
 (async () => {
-  const browser = await chromium.launch({ channel: "chromium" });
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || "chromium" });
   try {
     const page = await browser.newPage();
     const errors = [];
@@ -41,7 +41,32 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
     await selected("All ingredients (3)");
     assert.equal(await rows.count(), 3);
     assert.equal(await page.locator('[aria-label="Shopping name"]').nth(1).inputValue(), "low sodium soy sauce");
+    await extract(["200g egg noodles", "2 tbsp fish sauce"]);
+    await button("Save recipe").click();
+    async function editBowl() {
+      await button("Noodle bowl").click();
+      await page.getByRole("dialog").getByRole("button", { name: "Edit", exact: true }).click();
+      await button("Update recipe").waitFor();
+    }
+    await editBowl();
+    const sauce = rows.filter({ has: page.locator('input[aria-label="Ingredient"][value="fish sauce"]') });
+    const category = sauce.getByLabel("Category", { exact: true });
+    await category.selectOption("Other");
+    await page.locator("details.recipe-issues").getByRole("button", { name: "Apply: Pantry", exact: true }).click();
+    assert.equal(await category.inputValue(), "Pantry");
+    await category.selectOption("Other");
+    await sauce.getByRole("button", { name: "Apply: Pantry", exact: true }).click();
+    assert.equal(await category.inputValue(), "Pantry");
+    await category.selectOption("Other");
+    await button("Update recipe").click();
+    const confirm = page.getByRole("dialog");
+    await confirm.getByRole("button", { name: "Apply: Pantry", exact: true }).click();
+    await confirm.getByRole("heading", { name: "Review complete" }).waitFor();
+    await confirm.getByRole("button", { name: "Update recipe", exact: true }).click();
+    await editBowl();
+    assert.equal(await category.inputValue(), "Pantry");
+    assert.equal(await sauce.getByLabel("Quantity", { exact: true }).inputValue(), "2");
     assert.deepEqual(errors, []);
-    console.log("Passed: blank draft, save validation, clean import, focused checks and corrections.");
+    console.log("Passed: blank draft, save validation, clean import and one-click corrections in a saved recipe.");
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
