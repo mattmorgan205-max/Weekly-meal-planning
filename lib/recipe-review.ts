@@ -1,7 +1,8 @@
-import { openVerificationNotes } from "./recipe-verification";
+import { openVerificationNotes, suggestionFor } from "./recipe-verification";
 import { canonicalizeIngredientName, inferCategory, ingredientIncludedInShopping, normalizeUnit, type ImportDraft, type Ingredient, type Recipe } from "./domain";
 
-export type ReviewIssue = { key: string; message: string; ingredientId?: string; blocking?: boolean };
+export type ReviewIssue = { key: string; message: string; ingredientId?: string; blocking?: boolean;
+  proposal?: ReturnType<typeof suggestionFor> };
 const genericImportWarnings = new Set([
   "This URL did not provide structured recipe data, so only likely recipe sections were imported.",
   "Review the imported recipe before saving it to your library.",
@@ -15,6 +16,8 @@ export function actionableImportWarnings(warnings: string[]) {
     && !/^(?:(?:Browser|Online) OCR was used|(?:Online )?OCR crop mode:|Online OCR received the |The image was compressed|Raw OCR text was re-parsed|A raw OCR line was moved|Selected file:)/i.test(warning));
 }
 export function reviewIssueSignature(draft: ImportDraft, issue: ReviewIssue) {
+  // Keeping one Gemini value shouldn't be undone by accepting another on the same row.
+  if (issue.proposal) return JSON.stringify([issue.message, issue.ingredientId, issue.proposal.before, issue.proposal.after]);
   const method = draft.instructions.map(step => step.trim()).filter(Boolean);
   if (issue.ingredientId) {
     const row = draft.ingredients.find(row => row.id === issue.ingredientId);
@@ -77,8 +80,8 @@ export function ingredientIssues(ingredient: Ingredient): ReviewIssue[] {
   return issues;
 }
 
-export function reviewRecipe(draft: ImportDraft, recipes: Recipe[] = [], editingId?: string | null): ReviewIssue[] {
-  const issues = draft.ingredients.flatMap(ingredientIssues);
+export function reviewRecipe(draft: ImportDraft, recipes: Recipe[] = [], editingId?: string | null, excluded: string[] = []): ReviewIssue[] {
+  const issues = draft.ingredients.flatMap(row => ingredientIssues({ ...row, shoppingIncluded: ingredientIncludedInShopping(row, excluded) }));
   if (!draft.title.trim()) issues.push({ key: "title", message: "Recipe name is required.", blocking: true });
   if (!Number.isFinite(draft.servings) || draft.servings <= 0) issues.push({ key: "servings", message: "Servings must be greater than zero.", blocking: true });
   if (!draft.ingredients.length) issues.push({ key: "ingredients", message: "Add at least one ingredient.", blocking: true });
@@ -91,10 +94,11 @@ export function reviewRecipe(draft: ImportDraft, recipes: Recipe[] = [], editing
   const duplicate = recipes.find(recipe => recipe.id !== editingId && (titleKey(recipe.title) === titleKey(draft.title) || (urlKey(draft.sourceUrl) && urlKey(recipe.sourceUrl) === urlKey(draft.sourceUrl))));
   if (duplicate) issues.push({ key: "duplicate", message: `Possible duplicate: ${duplicate.title}. Saving will create a separate recipe.` });
   for (const note of openVerificationNotes(draft)) {
+    const issue = { ...note, proposal: suggestionFor(draft, note, excluded) };
     const same = issues.findIndex(issue => note.ingredientId && issue.ingredientId === note.ingredientId &&
       !issue.blocking && issue.key === note.ingredientId + ":" + note.key.split(":").pop());
-    if (same >= 0) issues[same] = note;
-    else issues.push(note);
+    if (same >= 0) issues[same] = issue;
+    else issues.push(issue);
   }
   return issues.filter(issue => issue.blocking || draft.reviewAcknowledgements?.[issue.key] !== reviewIssueSignature(draft, issue));
 }

@@ -1506,6 +1506,34 @@ h3 {
 .recipe-source-preview blockquote { margin: 12px 0; padding: 10px; background: #eef6fa; border-left: 3px solid #427d91; overflow-wrap: anywhere; }
 .recipe-review-summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 12px 0; }
 .recipe-review-summary small { color: #356c58; }
+.gemini-status, .gemini-status > span, .gemini-proposals li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  overflow-wrap: anywhere;
+}
+.gemini-status, .gemini-proposals {
+  font-size: 0.875rem;
+  margin: 0 0 12px;
+}
+.gemini-status { justify-content: space-between; color: var(--green-dark); }
+.gemini-proposals {
+  list-style: none;
+  padding: 0;
+  border-block: 1px solid var(--line);
+  max-height: 22rem;
+  overflow-y: auto;
+}
+.gemini-proposals li { padding-block: 10px; line-height: 1.45; }
+.gemini-proposals li + li { border-top: 1px solid var(--line); }
+.gemini-proposals li > div:first-child { flex: 1 1 230px; min-width: 0; }
+.gemini-proposals span, .gemini-proposals small { color: var(--muted); }
+.gemini-proposals b { color: var(--green-dark); background: var(--mint); }
+.gemini-proposals button, .gemini-status button { font-size: inherit; padding: 6px 10px; min-height: 34px; }
+@media (pointer: coarse) {
+  .gemini-proposals button, .gemini-status button { min-height: 44px; }
+}
 .recipe-issues { background: #fff8e7; padding: 12px; margin-bottom: 12px; max-height: 220px; overflow-y: auto; }
 .recipe-issues > div { font-size: 0.82rem; border-bottom: 1px solid #e6ddc3; padding: 8px 0; }
 .recipe-issues button { padding: 3px 6px; margin-left: 5px; min-height: 28px; }

@@ -1,4 +1,4 @@
-import { groceryCategories, standardIngredientUnits, normalizeIngredientAliasKey, normalizeUnit, type ImportDraft, type Ingredient, type GroceryCategory } from "./domain";
+import { completedTotalMinutes, groceryCategories, ingredientIncludedInShopping, standardIngredientUnits, normalizeIngredientAliasKey, normalizeUnit, type ImportDraft, type Ingredient, type GroceryCategory } from "./domain";
 
 export const aiFields = ["canonicalName", "category", "quantity", "unit", "name", "packSize", "role",
   "shoppingIncluded", "duplicate", "missing", "servings", "prepMinutes", "cookMinutes", "totalMinutes", "method", "title"] as const;
@@ -8,8 +8,10 @@ export type Verification = {
   model: string;
   uncertain: boolean;
   changes: { ingredientId: string; field: "category" | "canonicalName"; before: string; after: string }[];
-  notes: { key: string; ingredientId?: string; message: string; field: Field; original: string }[];
+  notes: { key: string; ingredientId?: string; message: string; field: Field; original: string;
+    quote?: string; suggestion?: string }[];
 };
+type Note = Verification["notes"][number];
 
 export function verificationInput(draft: ImportDraft) {
   const { title, servings, prepMinutes, cookMinutes, totalMinutes, instructions } = draft;
@@ -87,6 +89,7 @@ export function parseFindings(json: unknown, input: VerificationInput): { uncert
 }
 
 function currentValue(draft: ImportDraft, field: Field, row?: Ingredient) {
+  if (field === "totalMinutes") return String(completedTotalMinutes(draft) ?? "");
   if (field === "method") return JSON.stringify(draft.instructions);
   if (field === "missing") return JSON.stringify(draft.ingredients.map(i => i.name));
   if (field === "duplicate") return JSON.stringify(draft.ingredients.map(i => i.id));
@@ -100,35 +103,102 @@ export function openVerificationNotes(draft: ImportDraft) {
   });
 }
 
-// Only remove known preparation suffixes. Never silently lose e.g. "smoked" or "gluten free".
-function safeTrim(before: string, after: string) {
-  if (!after || !before.startsWith(after + " ")) return false;
-  return /^(?:(?:finely|roughly|lightly|thinly|freshly) )?(?:chopped|sliced|beaten|grated|diced|peeled|crushed|mashed|drained|rinsed|to serve|for serving|to garnish)(?: with a fork)?$/.test(before.slice(after.length + 1));
-}
-
 export function applyVerification(draft: ImportDraft, snapshot: ImportDraft, findings: Finding[], model: string,
-  aliases: Record<string, string> = {}, uncertain = false): ImportDraft {
+  uncertain = false): ImportDraft {
   if (draft.id !== snapshot.id || draft.verification) return draft;
   const verification: Verification = { model, uncertain, changes: [], notes: [] };
-  const ingredients = [...draft.ingredients];
   for (const [index, finding] of findings.entries()) {
-    const { field, suggestion, quote, certain } = finding;
+    const { field, suggestion, quote } = finding;
     const original = snapshot.ingredients[finding.row];
     const row = draft.ingredients[finding.row];
     if (original && (row !== original || row.reviewed)) continue;
     const before = currentValue(draft, field, row);
     if (before !== currentValue(snapshot, field, original) || (suggestion && normal(before) === normal(suggestion))) continue;
-    const after = field === "canonicalName" ? normalizeIngredientAliasKey(suggestion) : suggestion;
-    const alias = row && (aliases[normalizeIngredientAliasKey(row.name)] || aliases[normalizeIngredientAliasKey(row.canonicalName || "")]);
-    if (row && certain && !uncertain && !alias && (field === "category" && groceryCategories.includes(after as GroceryCategory) && after !== "Other" ||
-        field === "canonicalName" && safeTrim(before, after))) {
-      ingredients[finding.row] = { ...ingredients[finding.row], [field]: after, reviewed: false };
-      verification.changes.push({ ingredientId: row.id, field, before, after });
-      continue;
-    }
     const suffix = field in keySuffix ? keySuffix[field as keyof typeof keySuffix] : field;
-    verification.notes.push({ key: "ai:" + index + ":" + suffix, field, original: before, ingredientId: row?.id,
+    verification.notes.push({ key: "ai:" + index + ":" + suffix, field, original: before, ingredientId: row?.id, quote, suggestion,
       message: labels[field] + (row ? " (" + row.name + ")" : "") + ": \"" + quote + "\"" + (suggestion ? " - check: " + suggestion : "") });
   }
-  return { ...draft, ingredients, verification };
+  return { ...draft, verification };
+}
+
+// Only single-field replacements are actionable. Never interpret a review message as an edit.
+export function suggestionFor(draft: ImportDraft, note: Note, excluded: string[] = []) {
+  const { field, original, suggestion, quote } = note;
+  if (!quote || !suggestion?.trim() || suggestion.length > 160 || /[\r\n]/.test(suggestion)) return;
+  const row = draft.ingredients.find(i => i.id === note.ingredientId);
+  if (recipeFields.has(field) ? note.ingredientId !== undefined : !row || row.reviewed) return;
+  if (currentValue(draft, field, row) !== original) return;
+  const text = suggestion.trim();
+  const number = /^\d{1,6}(?:\.\d{1,5})?$/.test(text) ? Number(text) : NaN;
+  let before = original;
+  let value: string | number | boolean;
+  let suffix = "";
+  switch (field) {
+    case "servings":
+      if (!Number.isInteger(number) || number < 1) return;
+      value = number;
+      break;
+    case "prepMinutes": case "cookMinutes": case "totalMinutes":
+      if (!Number.isFinite(number)) return;
+      value = number;
+      suffix = " min";
+      break;
+    case "quantity":
+      if (!Number.isFinite(number)) return;
+      value = number;
+      suffix = row?.unit ? " " + row.unit : "";
+      break;
+    case "packSize":
+      if (!(number > 0) || !row?.packUnit) return;
+      value = number;
+      suffix = " " + row.packUnit;
+      break;
+    case "unit":
+      value = normalizeUnit(text);
+      if (!standardIngredientUnits.includes(value) || (row?.packSize && !["can", "jar", "pack", "bottle"].includes(value))) return;
+      break;
+    case "category":
+      if (!groceryCategories.includes(text as GroceryCategory)) return;
+      value = text;
+      break;
+    case "canonicalName":
+      value = normalizeIngredientAliasKey(text);
+      if (!value) return;
+      break;
+    case "name": case "title":
+      value = text;
+      break;
+    case "role":
+      if (!["required", "optional", "side"].includes(text) || row?.choiceGroup) return;
+      value = text;
+      before ||= "required";
+      break;
+    case "shoppingIncluded":
+      if (!row || !/^(true|false)$/i.test(text)) return;
+      value = text.toLowerCase() === "true";
+      before = String(ingredientIncludedInShopping(row, excluded));
+      break;
+    default: return;
+  }
+  const after = String(value);
+  if (normal(before) === normal(after) || (typeof value === "number" && before && Number(before) === value)) return;
+  function display(raw: string) {
+    if (!raw) return "Not set";
+    if (field === "shoppingIncluded") return raw === "true" ? "Included" : "Excluded";
+    if (field === "role") return raw === "side" ? "Optional side" : raw === "optional" ? "Choose in planner" : "Always include";
+    return raw + suffix;
+  }
+  return { label: labels[field] + (row ? " (" + row.name + ")" : ""), before: display(before), after: display(after), quote, value };
+}
+
+export function acceptSuggestion(draft: ImportDraft, key: string, excluded: string[] = []): ImportDraft {
+  const verification = draft.verification;
+  const note = verification?.notes.find(n => n.key === key);
+  if (!verification || !note) return draft;
+  const proposal = suggestionFor(draft, note, excluded);
+  if (!proposal) return draft;
+  const next = { ...draft, verification: { ...verification, notes: verification.notes.filter(n => n !== note) } };
+  if (!note.ingredientId) return { ...next, [note.field]: proposal.value };
+  return { ...next, ingredients: draft.ingredients.map(row => row.id === note.ingredientId
+    ? { ...row, [note.field]: proposal.value } : row) };
 }

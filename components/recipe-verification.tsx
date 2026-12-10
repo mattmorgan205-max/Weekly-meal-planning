@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ImportDraft } from "@/lib/domain";
-import { applyVerification, verificationInput, type Finding } from "@/lib/recipe-verification";
+import { Check, Undo2 } from "lucide-react";
+import { acceptSuggestion, applyVerification, verificationInput } from "@/lib/recipe-verification";
+import { acknowledgeReviewIssues, type ReviewIssue } from "@/lib/recipe-review";
 import { getSupabaseClient } from "@/lib/supabase-client";
 
 const messages: Record<string, string> = {
@@ -20,7 +22,7 @@ const messages: Record<string, string> = {
 };
 
 export function useRecipeVerification(email: string | null, householdId: string | null, draftId: string,
-  setDraft: Dispatch<SetStateAction<ImportDraft>>, aliases: Record<string, string>) {
+  setDraft: Dispatch<SetStateAction<ImportDraft>>) {
   const scope = email && householdId ? "weekwise-gemini:" + email + ":" + householdId : "";
   const [preference, setPreference] = useState({ scope: "", enabled: false });
   const [result, setResult] = useState({ id: "", message: "", pending: false });
@@ -54,7 +56,7 @@ export function useRecipeVerification(email: string | null, householdId: string 
     try { localStorage.setItem(scope, value ? "yes" : "no"); } catch { /* Session only. */ }
   }
 
-  async function check(snapshot: ImportDraft, reviewOnly = false) {
+  async function check(snapshot: ImportDraft) {
     // A long-running OCR import may finish after an opt-out or household switch.
     if (!enabled || consent.current !== scope || snapshot.importedFrom === "manual" || snapshot.verification ||
         !(snapshot.sourceText || snapshot.rawText || snapshot.photoDataUrl)) return;
@@ -75,9 +77,7 @@ export function useRecipeVerification(email: string | null, householdId: string 
       const data = await response.json();
       if (controller.signal.aborted) return;
       if (data.status !== "checked") { message = messages[data.status] || messages.unavailable; return; }
-      // A restored draft may already contain edits made before the request started.
-      const findings = reviewOnly ? data.findings.map((f: Finding) => ({ ...f, certain: false })) : data.findings;
-      setDraft(current => applyVerification(current, snapshot, findings, data.model, aliases, data.uncertain));
+      setDraft(current => applyVerification(current, snapshot, data.findings, data.model, data.uncertain));
       message = "";
     } catch { /* Local review always remains available. */ }
     finally {
@@ -89,12 +89,51 @@ export function useRecipeVerification(email: string | null, householdId: string 
     message: result.id === draftId ? result.message : "" };
 }
 
-export function VerificationSummary({ draft, message, setDraft }: {
+export function VerificationSummary({ draft, message, setDraft, issues, excluded }: {
   draft: ImportDraft; message: string; setDraft: Dispatch<SetStateAction<ImportDraft>>;
+  issues: ReviewIssue[]; excluded: string[];
 }) {
   const changes = draft.verification?.changes ?? [];
+  const proposals = issues.filter(issue => issue.proposal);
+  const [decision, setDecision] = useState<{ before: ImportDraft; after: ImportDraft; message: string }>();
+  const undo = useRef<HTMLButtonElement>(null);
+  const canUndo = decision?.after === draft;
+  function decide(issue: ReviewIssue, apply: boolean) {
+    if (!issue.proposal) return;
+    const after = apply ? acceptSuggestion(draft, issue.key, excluded) : acknowledgeReviewIssues(draft, [issue]);
+    if (after === draft) return;
+    setDecision({ before: draft, after, message: issue.proposal.label + (apply ? " updated" : " kept") });
+    setDraft(current => current === draft ? after : current);
+    requestAnimationFrame(() => undo.current?.focus({ preventScroll: true }));
+  }
   return <>
-    <small role="status">{message || (draft.verification?.uncertain ? "Gemini was unsure. Check against the original." : "Gemini checked")}</small>
+    <div className="gemini-status">
+      <strong role="status">{message || (proposals.length ? "Gemini suggestions (" + proposals.length + ")" :
+        draft.verification?.uncertain ? "Gemini was unsure. Check against the original." : "Gemini checked")}</strong>
+      {canUndo && <span><span role="status">{decision.message}</span>
+        <button ref={undo} className="text-button" type="button" onClick={() => {
+          setDraft(current => current === decision.after ? decision.before : current);
+          setDecision(undefined);
+        }}><Undo2 size={14} />Undo</button></span>}
+    </div>
+    {proposals.length > 0 && <ul className="gemini-proposals" aria-label="Gemini suggestions">
+      {proposals.map(issue => {
+        const { label, quote, before, after } = issue.proposal!;
+        return <li key={issue.key}>
+          <div>
+            <strong>{label}</strong>
+            <div><span>{before}</span> &rarr; <b>{after}</b></div>
+            <small>Source: {quote}</small>
+          </div>
+          <div className="button-row">
+            <button type="button" className="text-button" aria-label={"Keep " + label + ": " + before}
+              onClick={() => decide(issue, false)}>Keep</button>
+            <button type="button" className="primary-button" aria-label={"Apply " + label + ": " + after}
+              onClick={() => decide(issue, true)}><Check size={15} />Apply</button>
+          </div>
+        </li>;
+      })}
+    </ul>}
     {changes.length > 0 && <details className="recipe-issues">
       <summary>Gemini corrections ({changes.length})</summary>
       {changes.map(({ ingredientId, field, before, after }, index) => {

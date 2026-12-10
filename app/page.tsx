@@ -1283,7 +1283,7 @@ export default function Home() {
   const supabaseConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   const inboxReadOnly = cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer");
   const verification = useRecipeVerification(cloudUser, cloudLoaded && !inboxReadOnly ? activeHouseholdId : null,
-    draft.id, setDraft, state.settings.ingredientAliases);
+    draft.id, setDraft);
   const inboxReady = hasHydratedLocalState && (!supabaseConfigured || accountChecked) && draftOwner === draftScope && (!cloudUser || cloudLoaded) && !inboxReadOnly;
   const inbox = cloudUser ? (cloudLoaded && draftOwner === draftScope ? state.recipeInbox ?? {} : {}) : deviceInbox;
   const savedLinks = useMemo(() => new Set(state.recipes.map(recipe => recipeLink(recipe.sourceUrl)).filter((url): url is string => Boolean(url))), [state.recipes]);
@@ -5307,17 +5307,17 @@ function AddRecipeView({
   const checkButton = verification.enabled && !verification.pending && !editingRecipeId && !manualEntry && !draft.verification &&
     (draft.sourceText || draft.rawText || draft.photoDataUrl) && (
       <button className="icon-text-button" type="button" disabled={Boolean(importStatus)}
-        onClick={() => void verification.check(draft, true)}>
+        onClick={() => void verification.check(draft)}>
         <RefreshCw size={16} />{verification.message ? "Retry Gemini" : "Check with Gemini"}
       </button>
     );
   const checks = reviewRecipe({ ...draft, ingredients: draft.ingredients.map(row => ({
-    ...row, measurementSystem: measurementSystem ?? row.measurementSystem,
-    shoppingIncluded: ingredientIncludedInShopping(row, excludedShoppingIngredients)
-  })) }, recipes, editingRecipeId);
+    ...row, measurementSystem: measurementSystem ?? row.measurementSystem
+  })) }, recipes, editingRecipeId, excludedShoppingIngredients);
   const issues = manualEntry && !saveAttempted
     ? checks.filter(issue => !["title", "ingredients", "method"].includes(issue.key) && !issue.key.endsWith(":name"))
     : checks;
+  const manualChecks = issues.filter(issue => !issue.proposal);
   const flagged = new Set(issues.flatMap(issue => issue.ingredientId ? [issue.ingredientId] : []));
   const initialFilter = !manualEntry && !editingRecipeId && flagged.size ? "needs-review" : "all";
   const [ingredientFilter, setIngredientFilter] = useState<"all" | "needs-review" | "reviewed">(initialFilter);
@@ -5562,10 +5562,11 @@ function AddRecipeView({
         </div>
 
         <div className="recipe-review-summary" role="status"><strong>{draft.ingredients.length} {draft.ingredients.length === 1 ? "ingredient" : "ingredients"}{issues.length > 0 && ` · ${issues.length} ${issues.length === 1 ? "check" : "checks"}`}</strong><small>{draftStorageStatus}</small></div>
-        {(verification.message || draft.verification) && <VerificationSummary draft={draft} message={verification.message} setDraft={setDraft} />}
+        {(verification.message || draft.verification) && <VerificationSummary key={draft.id} draft={draft} message={verification.message}
+          setDraft={setDraft} issues={issues} excluded={excludedShoppingIngredients} />}
         {!showPhotoCheck && checkButton}
-        {(issues.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(issues, true)}><Check size={16} />Mark all review notes checked</button>}
-        {issues.length > 0 && <details className="recipe-issues" open={issues.some(issue => issue.blocking) || undefined}><summary>Review checks ({issues.length})</summary>{issues.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
+        {(manualChecks.some(issue => !issue.blocking) || visibleWarnings.length > 0) && <button className="icon-text-button" type="button" onClick={() => acknowledgeChecks(manualChecks, true)}><Check size={16} />Mark all review notes checked</button>}
+        {manualChecks.length > 0 && <details className="recipe-issues" open={manualChecks.some(issue => issue.blocking) || undefined}><summary>Review checks ({manualChecks.length})</summary>{manualChecks.map(issue => <div key={issue.key}>{issue.blocking ? "Required: " : ""}{issue.message}{issue.ingredientId && <button className="text-button" type="button" onClick={() => { setIngredientFilter("all"); requestAnimationFrame(() => document.getElementById(`ingredient-${issue.ingredientId}`)?.scrollIntoView({ block: "center" })); }}>Review ingredient</button>}{!issue.blocking && <button className="icon-button" type="button" title={`Mark checked: ${issue.message}`} onClick={() => acknowledgeChecks([issue])}><Check size={15} /></button>}</div>)}</details>}
 
         {visibleWarnings.length > 0 && (
           <div className="warning-list">

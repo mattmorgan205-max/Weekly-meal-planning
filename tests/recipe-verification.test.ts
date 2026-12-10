@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { draftFromOcrText, draftToRecipe, parseRecipeText } from "../lib/domain";
 import { acknowledgeReviewIssues, ingredientReviewFields, reviewRecipe } from "../lib/recipe-review";
-import { applyVerification, parseFindings, verificationInput, type Finding } from "../lib/recipe-verification";
+import { acceptSuggestion, applyVerification, parseFindings, verificationInput, type Finding } from "../lib/recipe-verification";
 import { flash, lite, parseInput, verificationCost, verifyWithGemini, type Ledger } from "../lib/gemini-verifier";
 
 const draft = parseRecipeText("Supper\nServes 2\nIngredients\n2 eggs lightly beaten\n1 tbsp fish sauce\nMethod\nStir.", "paste");
@@ -59,19 +59,31 @@ test("unsupported or conflicting suggestions leave other evidence available for 
   for (const bad of [[{ ...name, quote: "invented" }], [null], [name, { ...name, suggestion: "yolks" }, name]]) {
     const partial = parseFindings({ uncertain: false, findings: [...bad, aisle] }, input);
     assert.deepEqual(partial, { uncertain: true, findings: [aisle] });
-    const checked = applyVerification(draft, draft, partial.findings, lite, {}, partial.uncertain);
+    const checked = applyVerification(draft, draft, partial.findings, lite, partial.uncertain);
     assert.equal(checked.verification?.changes.length, 0);
     assert.equal(checked.verification?.notes.length, 1);
   }
 });
 
-test("safe corrections are draft-only; numeric ambiguity is highlighted and dismissible", () => {
+test("all suggestions wait for confirmation and survive restoring a draft", () => {
   const result = parseFindings({ uncertain: false, findings: [name, aisle, amount] }, input);
-  const updated = applyVerification(draft, draft, result.findings, lite);
+  const checked = applyVerification(draft, draft, result.findings, lite);
+  assert.deepEqual(checked.ingredients, draft.ingredients);
+  assert.equal(checked.verification?.changes.length, 0);
+  const restored = JSON.parse(JSON.stringify(checked));
+  assert.equal(reviewRecipe(restored).filter(i => i.proposal).length, 3);
+  const [shopping, category, quantity] = checked.verification!.notes;
+  const first = acceptSuggestion(restored, shopping.key);
+  assert.equal(first.ingredients[1].category, "Meat & Fish");
+  const updated = acceptSuggestion(first, category.key);
   assert.equal(updated.ingredients[0].canonicalName, "eggs");
   assert.equal(updated.ingredients[1].category, "Pantry");
   assert.equal(updated.ingredients[0].quantity, 2);
-  assert.equal(updated.verification?.changes.length, 2);
+  assert.equal(updated.verification?.notes.length, 1);
+  const accepted = acceptSuggestion(updated, quantity.key);
+  assert.equal(accepted.ingredients[0].quantity, 3);
+  assert.equal(accepted.ingredients[0].originalLine, draft.ingredients[0].originalLine);
+  assert.equal(acceptSuggestion(accepted, quantity.key), accepted);
   assert.equal("verification" in draftToRecipe(updated), false);
   const issues = reviewRecipe(updated);
   assert(ingredientReviewFields(issues, draft.ingredients[0].id).has("quantity"));
@@ -79,10 +91,59 @@ test("safe corrections are draft-only; numeric ambiguity is highlighted and dism
   assert(!reviewRecipe({ ...updated, ingredients: updated.ingredients.map(row => ({ ...row, quantity: 5 })) }).some(i => i.key.startsWith("ai:")));
 });
 
+test("keeping the original sticks when another field on that ingredient changes", () => {
+  const checked = applyVerification(draft, draft, [name, amount], lite);
+  const keep = reviewRecipe(checked).find(i => i.key.endsWith(":quantity"))!;
+  const next = acceptSuggestion(acknowledgeReviewIssues(checked, [keep]), checked.verification!.notes[0].key);
+  assert.equal(next.ingredients[0].quantity, 2);
+  assert.equal(next.ingredients[0].canonicalName, "eggs");
+  assert(!reviewRecipe(next).some(i => i.proposal));
+});
+
+test("recipe fields, units and shopping inclusion use editor value types", () => {
+  const checked = applyVerification(draft, draft, [
+    { ...amount, row: -1, field: "servings", suggestion: "6" },
+    { ...amount, row: -1, field: "prepMinutes", suggestion: "15" },
+    { ...amount, row: -1, field: "title", suggestion: "Egg supper" },
+    { ...aisle, field: "unit", suggestion: "teaspoons" },
+    { ...aisle, field: "shoppingIncluded", suggestion: "false" },
+    { ...name, field: "role", suggestion: "side" }
+  ], lite);
+  const next = checked.verification!.notes.reduce((d, note) => acceptSuggestion(d, note.key), checked);
+  assert.equal(next.servings, 6);
+  assert.equal(next.title, "Egg supper");
+  assert.equal(next.prepMinutes, 15);
+  assert.equal(next.ingredients[1].unit, "tsp");
+  assert.equal(next.ingredients[1].shoppingIncluded, false);
+  assert.equal(next.ingredients[0].role, "side");
+});
+
+test("stale, malformed and destructive findings cannot be applied", () => {
+  const checked = applyVerification(draft, draft, [amount], lite);
+  const key = checked.verification!.notes[0].key;
+  const edited = { ...checked, ingredients: checked.ingredients.map(i => ({ ...i, quantity: 9 })) };
+  assert.equal(acceptSuggestion(edited, key), edited);
+  const reordered = { ...checked, ingredients: [...checked.ingredients].reverse() };
+  assert.equal(acceptSuggestion(reordered, key).ingredients[1].quantity, 3);
+  const removed = { ...checked, ingredients: checked.ingredients.slice(1) };
+  assert.equal(acceptSuggestion(removed, key), removed);
+  for (const finding of [
+    { ...amount, suggestion: "-3" }, { ...name, suggestion: "" },
+    { ...aisle, suggestion: "not a category" }, { ...name, field: "duplicate", suggestion: "remove row" },
+    { ...name, row: -1, field: "method", suggestion: "replace all steps" },
+    { ...name, row: -1, field: "servings", suggestion: "0" }
+  ] as Finding[]) {
+    const unsafe = applyVerification(draft, draft, [finding], lite);
+    assert.equal(acceptSuggestion(unsafe, unsafe.verification!.notes[0].key), unsafe);
+    assert(!reviewRecipe(unsafe).some(issue => issue.proposal));
+  }
+});
+
 test("never clobber edits, aliases, product descriptors or a different draft", () => {
   const edited = { ...draft, ingredients: draft.ingredients.map(i => ({ ...i, canonicalName: "edited" })) };
   assert.equal(applyVerification(edited, draft, [name], lite).ingredients[0].canonicalName, "edited");
-  assert.equal(applyVerification(draft, draft, [name], lite, { eggs: "large eggs" }).verification?.changes.length, 0);
+  const aliased = { ...draft, ingredients: [{ ...draft.ingredients[0], canonicalName: "large eggs" }] };
+  assert.equal(applyVerification(aliased, aliased, [name], lite).ingredients[0].canonicalName, "large eggs");
   const other = { ...draft, id: "another" };
   assert.equal(applyVerification(other, draft, [name], lite), other);
   const protectedRow = { ...draft, ingredients: [{ ...draft.ingredients[0], canonicalName: "gluten free sausages" }] };
