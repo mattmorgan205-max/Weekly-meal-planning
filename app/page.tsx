@@ -49,7 +49,6 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent,
   type FormEvent,
-  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -5060,11 +5059,15 @@ function RecipeDetailModal({
   const [cooking, setCooking] = useState(initiallyCooking);
   const sourceLabel = recipe.source && !isHttpUrl(recipe.source) ? recipe.source : undefined;
   const sourceUrl = recipe.sourceUrl ?? (recipe.source && isHttpUrl(recipe.source) ? recipe.source : undefined);
-  const DetailsGroup = compact ? "details" : Fragment;
   const photo = imageUrl && <img className="recipe-detail-image" src={imageUrl} alt={recipe.title} />;
-  const editButton = <button className="icon-text-button" type="button" onClick={() => onEditRecipe(recipe)}>
-    <Wand2 size={18} /> Edit
-  </button>;
+  const tags = <div className="tag-row">
+    <span className={recipe.visibility !== "global" ? "household-only-tag" : undefined}>{recipe.visibility === "global" ? "all households" : "this household"}</span>
+    {[...displayRecipeTags(recipe), ...preferenceTags(recipe), ...sourceTags(recipe)].map(tag => <span key={tag}>{tag}</span>)}
+  </div>;
+  const notes = recipe.notes && <section>
+    <h3>Recipe notes</h3>
+    <p style={{ whiteSpace: "pre-line" }}>{recipe.notes}</p>
+  </section>;
   const secondaryMeta = <>
     <span>{recipe.mealTypes.map(labelRecipeMealType).join(", ")}</span>
     {recipe.prepMinutes ? <span>{recipe.prepMinutes} mins prep</span> : null}
@@ -5097,7 +5100,9 @@ function RecipeDetailModal({
             <button className="icon-text-button" type="button" onClick={() => setCooking(value => !value)}>
               {cooking ? <ListChecks size={18} /> : <ChefHat size={18} />}{cooking ? "Recipe details" : "Cook"}
             </button>
-            {!cooking && !compact && editButton}
+            {!cooking && <button className="icon-text-button" type="button" onClick={() => onEditRecipe(recipe)}>
+              <Pencil size={18} /> Edit
+            </button>}
             <button className="icon-button" title="Close" onClick={onClose}>
               <X size={18} />
             </button>
@@ -5121,18 +5126,7 @@ function RecipeDetailModal({
           {!compact && secondaryMeta}
         </div>
 
-        <DetailsGroup>
-        {compact && <>
-          <summary>More recipe details</summary>
-          {photo}
-          <div className="recipe-meta-row">{secondaryMeta}</div>
-        </>}
-        <div className="tag-row">
-          <span className={recipe.visibility !== "global" ? "household-only-tag" : undefined}>{recipe.visibility === "global" ? "all households" : "this household"}</span>
-          {[...displayRecipeTags(recipe), ...preferenceTags(recipe), ...sourceTags(recipe)].map((tag) => (
-            <span key={tag}>{tag}</span>
-          ))}
-        </div>
+        {!compact && tags}
 
         <section className="recipe-reaction-panel" aria-label="Your meal rating">
           <div>
@@ -5179,14 +5173,13 @@ function RecipeDetailModal({
             </ol>
           </section>
         </div>
-        {recipe.notes ? (
-          <section>
-            <h3>Recipe notes</h3>
-            <p style={{ whiteSpace: "pre-line" }}>{recipe.notes}</p>
-          </section>
-        ) : null}
-        {compact && editButton}
-        </DetailsGroup>
+        {compact ? <details>
+          <summary>More recipe details</summary>
+          {photo}
+          <div className="recipe-meta-row">{secondaryMeta}</div>
+          {tags}
+          {notes}
+        </details> : notes}
         </>}
       </section>
     </dialog>

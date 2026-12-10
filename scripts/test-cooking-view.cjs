@@ -82,16 +82,21 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       await dialog.getByText("2 planned portions", { exact: true }).waitFor();
       await dialog.getByText("30 mins total", { exact: true }).waitFor();
       async function checkDetails() {
+        const edit = dialog.getByRole("button", { name: "Edit", exact: true });
+        const cookBox = await cook.boundingBox();
+        const editBox = await edit.boundingBox();
+        assert(cookBox && editBox && editBox.x > cookBox.x && Math.abs(editBox.y - cookBox.y) < 2);
+        assert.deepEqual(await dialog.getByRole("heading", { level: 3 }).allTextContents(), ["Your rating", "Ingredients", "Method"]);
+        assert.match(await dialog.locator(".ingredient-list").innerText(), /1 can \(400 g each\) chickpeas/);
+        assert.equal(await dialog.locator(".method-list li").first().innerText(), "Soften the onion.");
         if (width < 600) {
           const more = dialog.locator("summary", { hasText: "More recipe details" });
           await more.waitFor();
-          assert(!await dialog.getByRole("heading", { name: "Your rating" }).isVisible());
           assert(!await dialog.locator(".tag-row").isVisible());
           await more.click();
-          await dialog.getByRole("heading", { name: "Ingredients" }).waitFor();
           assert(await dialog.locator(".tag-row").isVisible());
           await more.click();
-        } else await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+        }
       }
       await checkDetails();
       assert.equal(await wake.count(), 0);
@@ -177,6 +182,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
       if (width !== 320) await page.waitForFunction(() => window.locks.last.released);
+      await trigger.click();
+      await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+      const recipeName = page.getByRole("textbox", { name: "Recipe name", exact: true });
+      await recipeName.waitFor();
+      assert.equal(await recipeName.inputValue(), "Chickpea curry");
       assert.deepEqual(errors, []);
       await page.close();
       console.log("Cooking view passed at " + width + "px.");
