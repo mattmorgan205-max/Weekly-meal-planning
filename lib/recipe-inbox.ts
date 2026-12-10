@@ -67,6 +67,21 @@ export function deviceInboxChanged(key: string | null) { return !key || key.star
 
 type SenderReceipt = { ok: boolean; message: string };
 
+export const householdInboxSignal = "weekwise-household-inbox-changed";
+
+export function inboxMatches(inbox: RecipeInbox | undefined, urls: string[], include: boolean) {
+  return urls.every(url => (inbox?.[url] === true) === include);
+}
+
+export function senderReceipt(added: number, pending: number, saved: number, destination: string): string {
+  const links = (n: number) => n === 1 ? "link" : "links";
+  return [
+    added && `Added ${added} ${links(added)} to ${destination}.`,
+    pending && `${pending} ${links(pending)} already in ${destination}.`,
+    saved && `${saved} already in Recipes; ${saved === 1 ? "that link was" : "those links were"} not added to the inbox.`
+  ].filter(Boolean).join(" ");
+}
+
 // Only the Weekwise page can dispatch this DOM event. Ordinary share URLs
 // still need approval: a link on an unrelated website is not a send gesture.
 export function listenForRecipeSender(deliver: (urls: string[], open: boolean) => Promise<SenderReceipt>) {

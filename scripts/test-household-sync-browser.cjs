@@ -32,6 +32,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const fixture = await bootstrap.evaluate(() => JSON.parse(localStorage.getItem('weekwise-meal-planner-v1')));
     fixture.plannedMeals = []; fixture.dayNotes = {}; fixture.settings.householdName = 'Test household';
     fixture.recipes = [fixture.recipes[0]];
+    const libraryLink = 'https://recipes.example.org/already-saved';
+    fixture.recipes[0].sourceUrl = libraryLink;
     snapshot = { state: fixture, version: 1, applied: false };
     otherSnapshot = structuredClone(snapshot);
     otherSnapshot.state.settings.householdName = 'Separate home';
@@ -74,6 +76,47 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
       await page.goto(url); await page.locator('header .sync-badge').filter({hasText:'Saved'}).waitFor(); pages.push(page);
     }
+    // A household receipt must describe durable inbox contents, not just a sent message.
+    const sender = pages[0];
+    const fresh = 'https://recipes.example.org/household-delivery';
+    const browserLink = 'https://recipes.example.org/signed-out';
+    const send = links => sender.evaluate(links => new Promise((resolve, reject) => {
+      const id = crypto.randomUUID();
+      const timer = setTimeout(() => reject(Error('Missing sender receipt')), 15000);
+      function result(e) {
+        if (e.detail.id !== id) return;
+        clearTimeout(timer); window.removeEventListener('weekwise:inbox-result', result); resolve(e.detail);
+      }
+      window.addEventListener('weekwise:inbox-result', result);
+      window.dispatchEvent(new CustomEvent('weekwise:inbox-send', {cancelable:true, detail:{id, urls:links, open:true}}));
+    }), links);
+    const peer = await sender.context().newPage();
+    await peer.goto(url + '/#recipe-inbox');
+    await peer.locator('header .sync-badge').filter({hasText:'Saved'}).waitFor();
+    const receipt = await send([fresh, libraryLink]);
+    assert.equal(receipt.ok, true); assert.match(receipt.message, /Added 1 link to the inbox for Test household/);
+    assert.match(receipt.message, /1 already in Recipes/);
+    assert.equal(snapshot.state.recipeInbox[fresh], true); assert.ok(!snapshot.state.recipeInbox[libraryLink]);
+    await peer.locator('.inbox-links a').filter({hasText:'household-delivery'}).waitFor();
+    assert.match((await send([fresh])).message, /1 link already in/);
+    await peer.evaluate(link => localStorage.setItem('weekwise-recipe-inbox-link:' + link, '1'), browserLink);
+    const move = sender.getByRole('button',{name:'Move to Test household'});
+    await move.waitFor();
+    blocked.add(0); await move.click();
+    await sender.getByText('Delivery not confirmed.',{exact:false}).waitFor();
+    assert.equal(await sender.evaluate(link => localStorage.getItem('weekwise-recipe-inbox-link:' + link), browserLink), '1');
+    assert.ok(!snapshot.state.recipeInbox[browserLink]);
+    blocked.delete(0);
+    await move.click();
+    await move.waitFor({state:'hidden'});
+    assert.equal(await sender.evaluate(link => localStorage.getItem('weekwise-recipe-inbox-link:' + link), browserLink), null);
+    await peer.reload();
+    await peer.locator('.inbox-links a').filter({hasText:'signed-out'}).waitFor();
+    await peer.locator('.inbox-links a').filter({hasText:'household-delivery'}).waitFor();
+    await peer.close();
+    assert.ok(!otherSnapshot.state.recipeInbox?.[fresh]);
+    console.log('Passed: signed-in sender receipts, duplicates, second tab, reload, and failed browser-link transfer preserves the source.');
+    await sender.getByRole('button',{name:'Planner',exact:true}).click();
     // Edit distinct planner notes from desktop and two phone sessions.
     for (let i=0;i<3;i++) {
       if (i===1) await pages[i].setViewportSize({width:1366,height:895});
@@ -152,9 +195,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.getByRole('button',{name:'Settings',exact:true}).click();
     await page.getByRole('textbox',{name:/^Name for /}).first().fill('Casey');
     await page.getByRole('button',{name:'Snack',exact:true}).click();
+    await page.getByText(/^Manage households/).click();
     for (const role of ['viewer','editor']) {
       const email = role + '@example.test';
-      await page.getByPlaceholder('person@example.com').fill(email);
+      await page.getByLabel('Invite by email').fill(email);
       await page.locator('.household-invite-form select').selectOption(role);
       await page.getByRole('button',{name:'Invite',exact:true}).click();
       await page.getByRole('status').filter({hasText:'Sign-in email requested for '+email}).waitFor();

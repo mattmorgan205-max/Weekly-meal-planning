@@ -36,13 +36,15 @@ function ShortcutPairing({ householdId }: { householdId: string }) {
   </div>;
 }
 
-export function RecipeInboxPanel({ urls, incoming, destination, writable, readOnly, pairingHousehold, inLibrary, batch, busy, message, onCollect, onDismiss, onReview, onRemove, onPause, onSkip, onSignIn }: {
+export function RecipeInboxPanel({ urls, incoming, destination, writable, readOnly, pairingHousehold, browserTransfer, inLibrary, batch, busy, message, onCollect, onDismiss, onReview, onRemove, onPause, onSkip, onSignIn }: {
   urls: string[]; incoming: ReturnType<typeof sharedLinks> | null; destination: string; writable: boolean;
   readOnly: boolean; pairingHousehold?: string; inLibrary: Set<string>; batch: {current: number; total: number; url: string} | null;
+  browserTransfer?: { count: number; move: () => Promise<void> };
   busy: boolean; message: string; onCollect: (urls: string[]) => void; onDismiss: () => void;
   onReview: (urls: string[]) => void; onRemove: (url: string) => void; onPause: () => void; onSkip: () => void; onSignIn?: () => void;
 }) {
-  const [showLinks, setShowLinks] = useState(false);
+  const [showLinks, setShowLinks] = useState(true);
+  const [moving, setMoving] = useState(false);
   const fresh = incoming?.urls.filter(url => !urls.includes(url) && !inLibrary.has(url)) ?? [];
   return <section className="recipe-inbox" aria-label="Recipe inbox">
     <div className="inbox-bar"><h2><Inbox size={19}/> Recipe inbox <small>{urls.length}</small></h2>
@@ -59,6 +61,11 @@ export function RecipeInboxPanel({ urls, incoming, destination, writable, readOn
         <p>Sign in to the same Weekwise household on both devices to share an inbox.</p>
       </details>
     </div>
+    {browserTransfer && <p>{browserTransfer.count} {browserTransfer.count === 1 ? "link was" : "links were"} saved in this browser while signed out.{" "}
+      <button type="button" className="text-button compact-button" disabled={busy || moving || !writable} onClick={async () => {
+        setMoving(true);
+        try { await browserTransfer.move(); } finally { setMoving(false); }
+      }}><Inbox size={14}/> Move to {destination}</button></p>}
     {incoming && <div className="inbox-incoming"><strong>{incoming.urls.length ? `Send to ${destination}?` : "No recipe links found"}</strong>
       <ul>{incoming.urls.map(url => <li key={url}><a href={url} target="_blank" rel="noreferrer">{displayLink(url)}</a> {inLibrary.has(url) ? "(already in recipes)" : urls.includes(url) ? "(already in inbox)" : ""}</li>)}</ul>
       {incoming.extra > 0 && <p>Only the first 40 links are shown. Send the other {incoming.extra} separately.</p>}
@@ -71,7 +78,7 @@ export function RecipeInboxPanel({ urls, incoming, destination, writable, readOn
     {batch && <div className="inbox-bar inbox-progress"><strong>Reviewing {batch.current} of {batch.total}</strong><a href={batch.url} target="_blank" rel="noreferrer">{displayLink(batch.url)}</a>
       <button type="button" className="text-button compact-button" disabled={busy} onClick={onSkip}><SkipForward size={15}/> Skip for now</button>
       <button type="button" className="text-button compact-button" disabled={busy} onClick={onPause}><Pause size={15}/> Pause</button></div>}
-    {!batch && showLinks && <ul className="inbox-links">{urls.map(url => <li key={url}><LinkIcon size={14}/><a href={url} rel="noreferrer" target="_blank">{displayLink(url)}</a>
+    {!batch && showLinks && urls.length > 0 && <ul className="inbox-links">{urls.map(url => <li key={url}><LinkIcon size={14}/><a href={url} rel="noreferrer" target="_blank">{displayLink(url)}</a>
       <button type="button" className="text-button compact-button" disabled={!writable || busy} onClick={() => onReview([url])}>Review</button>
       <button type="button" className="icon-button danger" title={`Remove ${displayLink(url)} from inbox`} disabled={!writable || busy} onClick={() => onRemove(url)}><Trash2 size={15}/></button></li>)}</ul>}
   </section>;

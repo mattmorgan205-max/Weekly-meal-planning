@@ -61,13 +61,13 @@ async function testDesktopSender() {
     await existing.getByRole("button", {name: "Planner", exact: true}).first().click();
     const repeat = await popupFor([urls[0]]);
     await repeat.getByRole("button", {name: "Just send"}).click();
-    await repeat.getByText(/Already in your inbox/).waitFor();
+    await repeat.getByText(/1 link already in this browser's signed-out inbox/).waitFor();
     assert.equal(await activeUrl(), urls[0]);
     await existing.getByRole("heading", {name: "Weekly planner"}).waitFor();
     await repeat.close();
     const open = await popupFor([urls[1]]);
     await open.getByRole("button", {name: "Send and open Weekwise"}).click();
-    await existing.getByRole("button", {name: "Show links"}).click();
+    await existing.getByRole("button", {name: "Hide links"}).waitFor();
     assert.equal(await activeUrl(), destination);
     assert.equal(await existing.locator(".inbox-incoming").count(), 0);
     const received = await existing.locator(".inbox-links a").evaluateAll(links => links.map(link => link.href));
@@ -136,11 +136,11 @@ async function testDesktopSender() {
     }
     await page.getByRole("button", { name: "Review batch" }).waitFor();
     assert.equal(reads.length, 3);
-    await phone.getByRole("button", { name: "Show links" }).click();
+    await phone.getByRole("button", { name: "Hide links" }).waitFor();
     await phone.locator(".inbox-links li").filter({ hasText: "unavailable" }).waitFor();
     assert.equal(await phone.locator(".inbox-links li").count(), 1);
     await page.reload();
-    await page.getByRole("button", { name: "Show links" }).click();
+    await page.getByRole("button", { name: "Hide links" }).waitFor();
     assert.equal(await page.locator(".inbox-links li").count(), 1);
     await page.getByTitle(/Remove .* from inbox/).click();
     assert.equal(await page.getByRole("button", { name: "Review batch" }).count(), 0);

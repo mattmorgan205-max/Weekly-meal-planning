@@ -3,7 +3,7 @@
 import { RecipeInboxPanel } from "@/components/recipe-inbox";
 import { CookingView } from "@/components/cooking-view";
 import { useRecipeVerification, VerificationSummary } from "@/components/recipe-verification";
-import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, listenForRecipeSender, readDeviceInbox, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
+import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, householdInboxSignal, inboxMatches, listenForRecipeSender, readDeviceInbox, senderReceipt, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
 
 import {
   CalendarDays,
@@ -1074,7 +1074,11 @@ export default function Home() {
     };
     capture();
     refreshDeviceInbox();
-    const storageChanged = (event: StorageEvent) => { if (deviceInboxChanged(event.key)) refreshDeviceInbox(); };
+    const storageChanged = (event: StorageEvent) => {
+      if (deviceInboxChanged(event.key)) refreshDeviceInbox();
+      if (event.key === householdInboxSignal && event.newValue?.split("|")[0] === cloudHouseholdIdRef.current)
+        void householdSyncRef.current?.sync();
+    };
     window.addEventListener("storage", storageChanged);
     window.addEventListener("hashchange", capture);
     return () => { window.removeEventListener("storage", storageChanged); window.removeEventListener("hashchange", capture); };
@@ -1296,6 +1300,7 @@ export default function Home() {
   const inboxReady = hasHydratedLocalState && (!supabaseConfigured || accountChecked) && draftOwner === draftScope && (!cloudUser || cloudLoaded) && !inboxReadOnly;
   const inbox = cloudUser ? (cloudLoaded && draftOwner === draftScope ? state.recipeInbox ?? {} : {}) : deviceInbox;
   const savedLinks = useMemo(() => new Set(state.recipes.map(recipe => recipeLink(recipe.sourceUrl)).filter((url): url is string => Boolean(url))), [state.recipes]);
+  const browserOnlyLinks = cloudUser && inboxReady ? Object.keys(deviceInbox).filter(url => !savedLinks.has(url)) : [];
   const batch = activeView === "add" && inboxReady && inboxBatch?.scope === draftScope ? inboxBatch : null;
   const batchUrl = batch?.urls[batch.index];
   useEffect(() => {
@@ -1314,6 +1319,10 @@ export default function Home() {
         if (!session?.ready || !await session.sync() || session !== householdSyncRef.current) {
           return { ok: false, message: "Could not confirm household sync. Check Weekwise and try again." };
         }
+        const chosen = multiHouseholdReadyRef.current && localStorage.getItem(`${activeHouseholdStoragePrefix}:${cloudAccountIdRef.current}`);
+        if (chosen && chosen !== cloudHouseholdIdRef.current) {
+          return { ok: false, message: "This Weekwise tab is on a different household. Refresh it and send again." };
+        }
       }
       if (open) {
         setActiveView("add");
@@ -1322,15 +1331,14 @@ export default function Home() {
       const current = cloudUser ? stateRef.current.recipeInbox ?? {} : readDeviceInbox(localStorage);
       const saved = new Set(stateRef.current.recipes.map(recipe => recipeLink(recipe.sourceUrl)));
       const fresh = urls.filter(url => !current[url] && !saved.has(url));
-      if (!fresh.length) {
-        const message = "Already in your inbox or recipes.";
-        setInboxMessage(message);
-        return { ok: true, message };
+      const pending = urls.filter(url => current[url]).length;
+      if (fresh.length && !await changeInbox(fresh, true, false)) {
+        return { ok: false, message: "Could not confirm delivery. Keep Weekwise open and try again." };
       }
-      const ok = await changeInbox(fresh, true, false);
-      return { ok, message: ok
-        ? `Added ${fresh.length} ${fresh.length === 1 ? "link" : "links"} to ${cloudUser ? "your household inbox" : "this browser's inbox"}.`
-        : "Could not confirm delivery. Check Weekwise and try again." };
+      const destination = cloudUser ? `the inbox for ${stateRef.current.settings.householdName}` : "this browser's signed-out inbox";
+      const message = senderReceipt(fresh.length, pending, urls.length - fresh.length - pending, destination);
+      setInboxMessage(message);
+      return { ok: true, message };
     });
   }, [inboxReady, inboxReadOnly, draftScope, cloudUser]);
   useEffect(() => {
@@ -1368,6 +1376,7 @@ export default function Home() {
     if (!inboxReady || (cloudUser && !householdSyncRef.current?.ready)) return false;
     try {
       if (cloudUser) {
+        const target = cloudHouseholdIdRef.current;
         updateState(current => {
           const recipeInbox = { ...current.recipeInbox };
           for (const url of urls) { if (include) recipeInbox[url] = true; else delete recipeInbox[url]; }
@@ -1378,15 +1387,29 @@ export default function Home() {
         setInboxMessage("Syncing your recipe inbox...");
         const synced = await session.sync();
         if (householdSyncRef.current !== session) return false;
-        if (!synced) { setInboxMessage("Inbox changed on this device. Keep Weekwise open until household sync finishes."); return false; }
+        if (!synced || !inboxMatches((session.base as AppState | null)?.recipeInbox, urls, include)) {
+          setInboxMessage("Delivery not confirmed. Keep Weekwise open and retry after household sync finishes.");
+          return false;
+        }
+        // Wake other tabs without putting recipe URLs or household data in the signal.
+        if (target) writeLocalStorage(householdInboxSignal, `${target}|${crypto.randomUUID()}`);
       } else {
         for (const url of urls) setDeviceLink(localStorage, url, include);
+        if (!inboxMatches(readDeviceInbox(localStorage), urls, include)) return false;
         if (include && fromPreview) dismissCapture();
       }
       setInboxMessage(include ? `${urls.length} ${urls.length === 1 ? "link" : "links"} added to ${cloudUser ? "the household inbox" : "this browser's inbox"}.` : "Link removed from the inbox.");
       return true;
     } catch { setInboxMessage("Your browser could not store all the changes. Keep this page open and try again."); return false; }
     finally { if (!cloudUser) refreshDeviceInbox(); }
+  }
+  async function moveBrowserLinks() {
+    const session = householdSyncRef.current;
+    const links = browserOnlyLinks;
+    if (!session?.ready || !links.length || !await changeInbox(links, true, false) || session !== householdSyncRef.current) return;
+    try { for (const url of links) setDeviceLink(localStorage, url, false); }
+    catch { setInboxMessage("Saved to the household inbox. Some browser copies could not be removed."); }
+    finally { refreshDeviceInbox(); }
   }
   function advanceInbox() {
     setInboxBatch(current => current && current.index + 1 < current.urls.length ? { ...current, index: current.index + 1 } : null);
@@ -3249,6 +3272,7 @@ export default function Home() {
           <>
           {returnFromSnackRecipe && <button className="icon-text-button" type="button" onClick={() => setActiveView("guided")}><ChevronLeft size={16} />Return to snacks and extras</button>}
           <RecipeInboxPanel key={draftScope} pairingHousehold={cloudUser && multiHouseholdReady && inboxReady && activeHouseholdId || undefined} urls={Object.keys(inbox)} incoming={incomingLinks} destination={cloudUser ? state.settings.householdName : "this browser only"}
+            browserTransfer={browserOnlyLinks.length ? { count: browserOnlyLinks.length, move: moveBrowserLinks } : undefined}
             onSignIn={supabaseConfigured && accountChecked && !cloudUser ? () => { setSettingsGroup("Household"); setActiveView("settings"); } : undefined}
             writable={inboxReady} readOnly={inboxReadOnly} inLibrary={savedLinks} message={inboxMessage} busy={Boolean(importStatus)}
             batch={batch && batchUrl ? { current: batch.index + 1, total: batch.urls.length, url: batchUrl } : null}
