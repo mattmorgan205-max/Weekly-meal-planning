@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { seedState, type AppState } from "../lib/domain";
+import { commonExtraUsageForProfile, seedState, type AppState } from "../lib/domain";
 import {
   addedShopExtras,
+  isKitchenExtra,
   assignPendingKitchenExtras,
   createShop,
+  finalizeGuidedList,
+  nextKitchenReview,
+  setBasketItem,
+  resolveShop,
   migrateGuidedState,
   pendingKitchenRange,
   requiredShopItems,
@@ -213,4 +218,62 @@ test("purchasing a matched shopping row fulfils its dashboard contributions", ()
   assert.equal(kitchenView(state, 1, "2026-12-07").extras.length, 1);
   state.guidedShop!.completedAt = "2026-12-19T12:00:00Z";
   assert.equal(kitchenView(state, 1, "2026-12-07").extras.length, 0);
+});
+
+test("review and common-extra tracking use the same dashboard requests, including late and duplicate submissions", () => {
+  let state = household();
+  const send = (line: string, key: string) => {
+    state = applyKitchenAction(state, { type: "extra", line, requestId: key.repeat(32) });
+  };
+  send("Milk", "a");
+  send("Milk", "b");
+  const review = () => resolveShop(requiredShopItems(state, state.guidedShop!), state.guidedShop!).flatMap(row => row.buy ?? []);
+  assert.equal(review().filter(row => row.manual && row.name.toLowerCase() === "milk").length, 2);
+  assert.equal(commonExtraUsageForProfile(state.settings, "shopper", "Milk"), undefined);
+  state = finalizeGuidedList(state, "shopper");
+  assert.equal(commonExtraUsageForProfile(state.settings, "shopper", "Milk")?.count, 1);
+  send("Soda water", "c");
+  assert.ok(review().some(row => row.id === "wall_" + "c".repeat(32)));
+  state = finalizeGuidedList(state, "shopper");
+  assert.equal(commonExtraUsageForProfile(state.settings, "shopper", "Soda water")?.count, 1);
+  assert.equal(commonExtraUsageForProfile(state.settings, "shopper", "Milk")?.count, 1);
+  assert.equal(finalizeGuidedList(state, "shopper"), state);
+  assert.equal(commonExtraUsageForProfile(state.settings, "another-shopper", "Milk"), undefined);
+});
+
+test("upcoming review includes queued extras automatically without changing the finished basket or its counts", () => {
+  const submit = (s: AppState, line: string, key: string) => applyKitchenAction(s, {type: "extra", line, requestId: key.repeat(32)});
+  const date = "2026-12-19T13:00:00Z";
+  let original = submit(household(), "Apples", "1");
+  original = finalizeGuidedList(original, "shopper", date);
+  original = setBasketItem(original, "wall_" + "1".repeat(32), true);
+  original.guidedShop!.completedAt = date;
+  assert.equal(nextKitchenReview(original), null);
+  original = submit(original, "Oats", "2");
+  original = submit(original, "Rice", "3");
+  const before = structuredClone(original);
+  const draft = nextKitchenReview(original)!;
+  assert.deepEqual(original, before);
+  assert.equal(draft.guidedShop!.id, nextKitchenReview(original)!.guidedShop!.id);
+  assert.equal(draft.guidedShop!.step, 4);
+  assert.equal(draft.guidedShop!.startDate, "2026-12-20");
+  assert.equal(draft.guidedShop!.endDate, "2026-12-26");
+  const stored = draft.completedShopReviews![original.guidedShop!.id];
+  assert.ok(stored.items.some(i => i.id === "wall_" + "1".repeat(32) && i.checked));
+  assert.ok(!stored.items.some(i => /oats|rice/i.test(i.name) && isKitchenExtra(i.id)));
+  const rows = resolveShop(requiredShopItems(draft, draft.guidedShop!), draft.guidedShop!).flatMap(row => row.buy ?? []);
+  assert.deepEqual(rows.filter(i => isKitchenExtra(i.id)).map(i => i.name.toLowerCase()).sort(), ["oats", "rice"]);
+  assert.equal(commonExtraUsageForProfile(draft.settings, "shopper", "Oats"), undefined);
+  assert.equal(setBasketItem(draft, "wall_" + "2".repeat(32), true, "stale quantity"), draft);
+  const id = "wall_" + "2".repeat(32);
+  const after = finalizeGuidedList(setBasketItem(draft, id, true), "shopper");
+  assert.equal(nextKitchenReview(after), null);
+  assert.ok(after.guidedShop!.basketChecks[id]);
+  assert.equal(commonExtraUsageForProfile(after.settings, "shopper", "Oats")?.count, 1);
+  assert.equal(commonExtraUsageForProfile(after.settings, "shopper", "Rice")?.count, 1);
+  assert.equal(commonExtraUsageForProfile(after.settings, "shopper", "Apples")?.count, 1);
+  assert.deepEqual(after.settings.commonExtraProfiles?.shopper.completedShops?.[original.guidedShop!.id],
+    original.settings.commonExtraProfiles?.shopper.completedShops?.[original.guidedShop!.id]);
+  assert.deepEqual(after.completedShopReviews![original.guidedShop!.id], stored);
+  assert.deepEqual(finalizeGuidedList(after, "shopper"), after);
 });

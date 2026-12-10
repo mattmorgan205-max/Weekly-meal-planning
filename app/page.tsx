@@ -85,7 +85,6 @@ import {
   parseRecipeText,
   plannedChoiceIds,
   parseTags,
-  recordCompletedShoppingList,
   recipeToDraft,
   seedState,
   shoppingItemCategoryKey,
@@ -137,7 +136,7 @@ import { RecipeTagEditor } from "@/components/recipe-tag-editor";
 import { RecipeTagCleanup } from "@/components/recipe-tag-cleanup";
 import { addRecipeTags, cleanRecipeTags, customRecipeTags, displayRecipeTags, preferenceTags, recipeSearchText, sourceTags, type TagDecisions } from "@/lib/recipe-tags";
 import { emptyRecipeFilters, hasRecipeFilters, matchesRecipeFilters, type RecipeFilters } from "@/lib/recipe-filters";
-import { GuidedShopView, ShopDatesEditor, ShopReviewActions, SupplyCheckList, HouseholdDinersEditor } from "@/components/guided-shop";
+import { GuidedShopView, KitchenReview, ShopDatesEditor, ShopReviewActions, SupplyCheckList, HouseholdDinersEditor } from "@/components/guided-shop";
 import { SnackSelections } from "@/components/snack-selections";
 import { MealIngredientChoices } from "@/components/meal-ingredient-choices";
 import { addLeftoverMeal } from "@/lib/guided-planning";
@@ -145,7 +144,7 @@ import { assignSnackGroup, defaultSnackGroups, snackColumn } from "@/lib/snacks"
 import { BatchRecipeGroups } from "@/components/batch-recipe-groups";
 import { BatchExtras } from "@/components/batch-extras";
 import { createManualShoppingItemFromLine, oldestShoppingAddFirst } from "@/lib/shopping-extras";
-import { assignPendingKitchenExtras, addedShopExtras, isKitchenExtra, kitchenShoppingList, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
+import { assignPendingKitchenExtras, addedShopExtras, isKitchenExtra, kitchenShoppingList, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, finalizeGuidedList, nextKitchenReview, setBasketItem } from "@/lib/guided-shop";
 import type { DinnerAttendance, GuidedShop, SupplyCheck } from "@/lib/domain";
 import { ingredientIncludedInShopping } from "@/lib/domain";
 import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, applyReviewSuggestion, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
@@ -2433,14 +2432,7 @@ export default function Home() {
   }
 
   function completeShoppingList() {
-    const completedAt = new Date().toISOString();
-    updateState(current => {
-      const shop = current.guidedShop!;
-      const items = requiredShopItems(current, shop), resolved = resolveShop(items, shop);
-      if (resolved.some(row => row.reviewReason) || shopIsFinalized(items, shop)) return current;
-      return { ...current, guidedShop: { ...shop, finalizedSignature: shopSignature(items, shop), finalizedAt: shop.finalizedAt ?? completedAt, completedAt: undefined },
-        settings: recordCompletedShoppingList(current.settings, commonExtraProfileKey, shop.id, resolved.flatMap(row => row.buy ? [row.buy] : []), completedAt) };
-    });
+    updateState(current => finalizeGuidedList(current, commonExtraProfileKey));
   }
 
   function updateSupply(item: ShoppingListItem, check: SupplyCheck) {
@@ -2487,22 +2479,7 @@ export default function Home() {
 
   function toggleShoppingItem(id: string, checked: boolean) {
     const statusKey = storeStatusItemKey(shoppingDateRange, id);
-    updateState((current) => {
-      const item = requiredShopItems(current, current.guidedShop!).find(row => row.id === id);
-      if (!item) return current;
-      const asdaShoppingStatus = { ...current.asdaShoppingStatus };
-      if (checked) {
-        asdaShoppingStatus[statusKey] = "added";
-      } else if (asdaShoppingStatus[statusKey] === "added") {
-        delete asdaShoppingStatus[statusKey];
-      }
-
-      return {
-        ...current,
-        guidedShop: { ...current.guidedShop!, basketChecks: { ...current.guidedShop!.basketChecks, [id]: checked ? requirementSignature(item) : "" } },
-        asdaShoppingStatus
-      };
-    });
+    updateState(current => setBasketItem(current, id, checked));
     syncAsdaHelperItemStatus(id, statusKey, checked ? "added" : undefined);
   }
 
@@ -3228,7 +3205,13 @@ export default function Home() {
             extras={<><SnackSelections state={state} updateState={updateState} onOpenRecipe={openRecipe} onManageGroups={() => setAssigningRecipeGroups(true)} onAddRecipe={group => {
               applyDraft({ ...emptyDraft(), mealTypes: [group === "Breakfast" ? "breakfast" : "snack"], snackGroup: group });
               setEditingRecipeId(null); setImportMode("manual"); setReturnFromSnackRecipe(true); setActiveView("add");
-            }} />{renderShopping("extras")}</>} supplies={supplies} review={renderShopping("review")} />
+            }} />{renderShopping("extras")}</>} supplies={supplies} review={<KitchenReview state={state} currentReview={renderShopping("review")}
+              onStart={(shopId, item) => updateState(current => {
+                const next = current.guidedShop?.id === shopId && !current.guidedShop.completedAt ? current : nextKitchenReview(current);
+                if (!next || next.guidedShop?.id !== shopId) return current;
+                const result = item ? setBasketItem(next, item.id, true, requirementSignature(item)) : finalizeGuidedList(next, commonExtraProfileKey);
+                return result === next ? current : result;
+              })} />} />
         </>}
 
         {activeView === "planner" && (

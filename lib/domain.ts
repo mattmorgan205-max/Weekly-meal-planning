@@ -115,6 +115,13 @@ export type SupplyCheck = {
   unit?: string;
   requirement: string;
 };
+export type CompletedShopReview = {
+  startDate: string;
+  endDate: string;
+  completedAt: string;
+  items: { id: string; name: string; displayQuantity: string; checked: boolean }[];
+};
+
 export type GuidedShop = {
   id: string;
   startDate: string;
@@ -284,6 +291,7 @@ export type AppState = {
   dinnerAttendance?: Record<string, DinnerAttendance>;
   lunchAttendance?: Record<string, DinnerAttendance>;
   guidedShop?: GuidedShop;
+  completedShopReviews?: Record<string, CompletedShopReview>;
 };
 
 export const mealSlots: MealSlot[] = ["breakfast", "lunch", "dinner", "snack"];

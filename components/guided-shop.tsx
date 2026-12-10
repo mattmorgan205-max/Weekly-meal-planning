@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, Copy, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { addDays, createId, formatDateKey, groceryCategories, type AppState, type GuidedShop, type HouseholdDiner, type MealSlot, type PlannedMeal, type RecipeReaction, type ShoppingListItem, type SupplyCheck } from "@/lib/domain";
-import { changeDiners as updateDiners, startNextShop, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
+import { changeDiners as updateDiners, startNextShop, nextShopDates, nextKitchenReview, kitchenShoppingList, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
 import { ShopCalendar } from "./shop-calendar";
 import { GuidedMealWorkspace } from "./guided-meal-workspace";
 import { GuidedMealCalendar } from "./guided-meal-calendar";
@@ -61,15 +61,16 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
   const [pendingDates, setPendingDates] = useState(false);
   const step = Math.min(4, Math.max(0, shop.step));
   const finalised = shopIsFinalized(requiredShopItems(state, shop), shop);
+  const following = step === 4 && shop.completedAt && kitchenShoppingList(state).some(item => item.pending) ? nextShopDates(shop) : null;
   const setStep = (value: number) => updateState(current => ({ ...current, guidedShop: { ...current.guidedShop!, step: value } }));
   function changeDiners(next: HouseholdDiner[]) {
     updateState(current => updateDiners(current, next));
   }
   return <div className="guided-shop view-stack">
-    <div className="guided-shop-heading"><div><strong>{dateLabel(shop.startDate)} to {dateLabel(shop.endDate)}</strong><span className="muted">{shop.completedAt && finalised ? "Shopping complete" : finalised ? "List prepared" : shop.finalizedAt ? "List needs updating" : "Shop in progress"}</span></div>
+    <div className="guided-shop-heading"><div><strong>{dateLabel(following?.start ?? shop.startDate)} to {dateLabel(following?.end ?? shop.endDate)}</strong><span className="muted">{following ? "Next shop" : shop.completedAt && finalised ? "Shopping complete" : finalised ? "List prepared" : shop.finalizedAt ? "List needs updating" : "Shop in progress"}</span></div>
       <button className="text-button" type="button" onClick={() => setNewShop(true)}><Plus size={16} />New shop</button></div>
     {newShop && <div className="shop-notice"><strong>Start the next shop?</strong><p>This shop's inclusion history is kept. The next shop starts with fresh supply and basket checks.</p><div className="button-row">
-      <button className="primary-button" type="button" onClick={() => { const start = formatDateKey(addDays(new Date(`${shop.endDate}T12:00:00`), 1)); updateState(current => startNextShop(current, start, formatDateKey(addDays(new Date(`${start}T12:00:00`), 6)))); setNewShop(false); }}>Start next shop</button>
+      <button className="primary-button" type="button" onClick={() => { const { start, end } = nextShopDates(shop); updateState(current => startNextShop(current, start, end)); setNewShop(false); }}>Start next shop</button>
       <button className="text-button" type="button" onClick={() => setNewShop(false)}>Cancel</button></div></div>}
     <nav className="guided-steps" aria-label="Guided shop steps">{guidedSteps.map((label, index) => <button type="button" key={label} className={step === index ? "active" : ""} aria-current={step === index ? "step" : undefined}
       disabled={pendingDates && index !== 0} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>
@@ -86,6 +87,33 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
       {step < 4 && <button type="button" className="primary-button" disabled={pendingDates} onClick={() => setStep(step + 1)}>{guidedSteps[step + 1]}<ArrowRight size={16} /></button>}
     </footer>
   </div>;
+}
+
+export function KitchenReview({ state, currentReview, onStart }: {
+  state: AppState; currentReview: ReactNode; onStart: (shopId: string, item?: ShoppingListItem) => void;
+}) {
+  const next = useMemo(() => nextKitchenReview(state), [state]);
+  const shop = next?.guidedShop;
+  const previous = Object.entries((next ?? state).completedShopReviews ?? {})
+    .sort(([, a], [, b]) => b.completedAt.localeCompare(a.completedAt));
+  return <>
+    {next && shop ? <section className="view-stack" aria-label="Next shop buy list">
+      <div className="section-heading"><div>
+        <h3>Next shop · {dateLabel(shop.startDate)} to {dateLabel(shop.endDate)}</h3>
+        <p>Tick an item to start this shop, or finish the list to record its Common extras.</p>
+      </div><button type="button" className="primary-button" onClick={() => onStart(shop.id)}>Finish list</button></div>
+      <div className="shopping-list">{resolveShop(requiredShopItems(next, shop), shop).map(({ required, buy }) => buy &&
+        <label key={required.id} className="shopping-item">
+          <input type="checkbox" checked={buy.checked} onChange={() => onStart(shop.id, required)} />
+          <span>{[buy.displayQuantity, buy.name].filter(Boolean).join(" ")}</span>
+        </label>)}</div>
+    </section> : currentReview}
+    {previous.length > 0 && <details className="shopping-supplies"><summary>Completed shops</summary>
+      {previous.map(([id, record]) => <details key={id}><summary>{dateLabel(record.startDate)} to {dateLabel(record.endDate)}</summary>
+        <ul>{record.items.map(item => <li key={item.id}>{[item.displayQuantity, item.name].filter(Boolean).join(" ")} · {item.checked ? "In basket" : "Unticked"}</li>)}</ul>
+      </details>)}
+    </details>}
+  </>;
 }
 
 export function SupplyCheckList({ items, shop, onChange, onEdit, renderCategory }: {
