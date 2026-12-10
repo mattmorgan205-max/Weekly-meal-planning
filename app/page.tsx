@@ -1,6 +1,7 @@
 "use client";
 
 import { RecipeInboxPanel } from "@/components/recipe-inbox";
+import { CookingView } from "@/components/cooking-view";
 import { useRecipeVerification, VerificationSummary } from "@/components/recipe-verification";
 import { captureFromLocation, cleanCaptureLocation, deviceInboxChanged, listenForRecipeSender, readDeviceInbox, setDeviceLink, readRecipePage, recipeLink, type RecipeInbox } from "@/lib/recipe-inbox";
 
@@ -3367,6 +3368,7 @@ export default function Home() {
 
         {selectedRecipe && (
           <RecipeDetailModal
+            key={selectedRecipe.id}
             recipe={selectedRecipe}
             portions={recipeView?.portions}
             imageUrl={recipeImageUrls[selectedRecipe.id] ?? selectedRecipe.mealImageUrl}
@@ -5068,6 +5070,7 @@ function RecipeDetailModal({
 }) {
   const totalMinutes = totalRecipeMinutes(recipe);
   const ingredients = portions ? plannedRecipeIngredients(recipe, portions) : recipe.ingredients;
+  const [cooking, setCooking] = useState(Boolean(portions));
   const sourceLabel = recipe.source && !isHttpUrl(recipe.source) ? recipe.source : undefined;
   const sourceUrl = recipe.sourceUrl ?? (recipe.source && isHttpUrl(recipe.source) ? recipe.source : undefined);
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -5082,25 +5085,31 @@ function RecipeDetailModal({
   }, []);
 
   return (
-    <dialog className="modal-backdrop recipe-detail-backdrop" ref={dialogRef} aria-label={recipe.title}
+    <dialog className={classNames("modal-backdrop recipe-detail-backdrop", cooking && "cook-backdrop")} ref={dialogRef} aria-label={recipe.title}
       onCancel={event => { event.preventDefault(); onClose(); }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
       <section className="modal-panel recipe-detail-modal">
         <div className="modal-heading">
           <div>
-            <p className="eyebrow">Recipe</p>
+            <p className="eyebrow">{cooking ? "Cooking" : "Recipe"}</p>
             <h2>{recipe.title}</h2>
           </div>
           <div className="button-row">
-            <button className="icon-text-button" type="button" onClick={() => onEditRecipe(recipe)}>
+            <button className="icon-text-button" type="button" onClick={() => setCooking(value => !value)}>
+              {cooking ? <ListChecks size={18} /> : <ChefHat size={18} />}{cooking ? "Recipe details" : "Cook"}
+            </button>
+            {!cooking && <button className="icon-text-button" type="button" onClick={() => onEditRecipe(recipe)}>
               <Wand2 size={18} />
               Edit
-            </button>
+            </button>}
             <button className="icon-button" title="Close" onClick={onClose}>
               <X size={18} />
             </button>
           </div>
         </div>
 
+        <CookingView active={cooking} recipe={recipe} ingredients={ingredients} portions={portions}
+          sourceUrl={isHttpUrl(sourceUrl) ? sourceUrl : undefined} minutes={totalMinutes} onFinish={onClose} />
+        {!cooking && <>
         {imageUrl ? <img className="recipe-detail-image" src={imageUrl} alt={recipe.title} /> : null}
 
         <div className="recipe-meta-row">
@@ -5187,6 +5196,7 @@ function RecipeDetailModal({
             <p style={{ whiteSpace: "pre-line" }}>{recipe.notes}</p>
           </section>
         ) : null}
+        </>}
       </section>
     </dialog>
   );

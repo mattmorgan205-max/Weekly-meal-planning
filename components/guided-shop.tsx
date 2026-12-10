@@ -54,7 +54,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
   onOpenMeal: (date: string, slot: MealSlot) => void; onAddLeftovers: (meal: PlannedMeal) => void;
   onRemove: (id: string) => void;
   extras: ReactNode; supplies: ReactNode; review: ReactNode;
-  preferenceScores: Record<string, number>; reactions: Record<string, RecipeReaction>; onOpenRecipe: (id: string) => void;
+  preferenceScores: Record<string, number>; reactions: Record<string, RecipeReaction>; onOpenRecipe: (id: string, portions?: PlannedMeal) => void;
 }) {
   const shop = state.guidedShop!, diners = state.settings.diners ?? [], dates = shopDates(shop.startDate, shop.endDate);
   const [newShop, setNewShop] = useState(false);

@@ -13,7 +13,7 @@ const dayLabel = (date: string) => new Intl.DateTimeFormat("en-GB", { weekday: "
 
 export function GuidedMealCalendar({ state, updateState, controls, onOpenMeal, onOpenRecipe, onRemove, onAddLeftovers }: {
   state: AppState; updateState: (updater: (state: AppState) => AppState) => void; controls: GuidedDragControls;
-  onOpenMeal: (date: string, slot: MealSlot) => void; onOpenRecipe: (id: string) => void;
+  onOpenMeal: (date: string, slot: MealSlot) => void; onOpenRecipe: (id: string, portions: PlannedMeal) => void;
   onRemove: (id: string) => void; onAddLeftovers: (meal: PlannedMeal) => void;
 }) {
   const shop = state.guidedShop!, diners = state.settings.diners ?? [];
@@ -77,7 +77,7 @@ export function GuidedMealCalendar({ state, updateState, controls, onOpenMeal, o
                   const placeholder = meal.notes === "Guided dinner status", source = mealSource(recipe);
                   const tileDrop = selected && !placeholder ? controls.dropProps(date, slot, meal.id) : {};
                   return <article key={meal.id} {...(selected && !placeholder ? controls.mealDragProps(meal) : {})} {...tileDrop} className={`meal-calendar-tile ${tileDrop.className ?? ""}`} aria-label={title}>
-                    <button className="meal-calendar-title" type="button" title={title} disabled={!recipe} onClick={() => recipe && onOpenRecipe(recipe.id)}>{title}</button>
+                    <button className="meal-calendar-title" type="button" title={title} disabled={!recipe} onClick={() => recipe && onOpenRecipe(recipe.id, meal)}>{title}</button>
                     {!placeholder && (source.href ? <a className="meal-calendar-source" title={source.href} href={source.href} target="_blank" rel="noreferrer" draggable={false}>{source.label}</a> : <small className="meal-calendar-source" title={source.label}>{source.label}</small>)}
                     {meal.notes === "Leftovers" && <small className="meal-calendar-leftovers">Leftovers</small>}
                     {selected && slot === "lunch" && !allowed && <small className="meal-calendar-warning">Not shopping for this lunch</small>}
