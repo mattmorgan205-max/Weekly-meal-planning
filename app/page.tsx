@@ -49,6 +49,7 @@ import {
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent,
   type FormEvent,
+  Fragment,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -166,7 +167,6 @@ type RecipeGroupFilter = MealSlot | "all";
 type PhotoCropMode = "whole" | "ingredients" | "method";
 const photoFormats = "image/*,image/heic,image/heif,.heic,.heif";
 type MobilePlannerMode = "overview" | "day";
-type MobilePlannerTool = "use-up" | "auto-plan";
 type CloudHouseholdRole = "owner" | "editor" | "viewer";
 type CloudHousehold = {
   id: string;
@@ -264,6 +264,7 @@ const dateFormatter = new Intl.DateTimeFormat("en-GB", {
 
 const mobileWeekdayFormatter = new Intl.DateTimeFormat("en-GB", { weekday: "short" });
 const mobileDayFormatter = new Intl.DateTimeFormat("en-GB", { day: "numeric" });
+const mobileWeekFormatter = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 
 const dinnerCategoryLabels: Record<DinnerCategory, string> = {
   vegetarian: "Vegetarian",
@@ -1099,8 +1100,8 @@ export default function Home() {
   const [recipeFilters, setRecipeFilters] = useState<RecipeFilters>(emptyRecipeFilters);
   const [mealPicker, setMealPicker] = useState<{ date: string; slot: MealSlot; replaceMealId?: string } | null>(null);
   const [mealPickerQuery, setMealPickerQuery] = useState("");
-  const [recipeView, setRecipeView] = useState<{ id: string; portions?: PlannedRecipePortions } | null>(null);
-  function openRecipe(id: string, portions?: PlannedRecipePortions) { setRecipeView({ id, portions }); }
+  const [recipeView, setRecipeView] = useState<{ id: string; portions?: PlannedRecipePortions; compact: boolean } | null>(null);
+  function openRecipe(id: string, portions?: PlannedRecipePortions, compact = false) { setRecipeView({ id, portions, compact }); }
   const [importMode, setImportMode] = useState<ImportMode>("manual");
   const [importText, setImportText] = useState(samplePasteText);
   const [importUrl, setImportUrl] = useState("");
@@ -3371,6 +3372,7 @@ export default function Home() {
             key={selectedRecipe.id}
             recipe={selectedRecipe}
             initiallyCooking={activeView === "guided" && !!recipeView?.portions}
+            compact={!!recipeView?.compact}
             portions={recipeView?.portions}
             imageUrl={recipeImageUrls[selectedRecipe.id] ?? selectedRecipe.mealImageUrl}
             reaction={recipeReactions[selectedRecipe.id]}
@@ -3708,7 +3710,7 @@ function PlannerView({
   onUpdateMeal: (id: string, patch: Partial<AppState["plannedMeals"][number]>) => void;
   onAddLeftovers: (meal: AppState["plannedMeals"][number]) => void;
   onOpenMealPicker: (date: string, slot: MealSlot) => void;
-  onOpenRecipe: (recipeId: string, portions?: PlannedRecipePortions) => void;
+  onOpenRecipe: (recipeId: string, portions?: PlannedRecipePortions, compact?: boolean) => void;
   onMoveWeek: (direction: -1 | 1) => void;
   onSetPlannerStart: (date: string) => void;
   onSetPlannerDayCount: (dayCount: 7 | 14) => void;
@@ -3726,7 +3728,12 @@ function PlannerView({
   }, []);
   const [mobilePlannerMode, setMobilePlannerMode] = useState<MobilePlannerMode>("overview");
   const [selectedMobileDate, setSelectedMobileDate] = useState(weekStart);
-  const [mobilePlannerTool, setMobilePlannerTool] = useState<MobilePlannerTool | null>(null);
+  const mobileWeekStart = formatDateKey(startOfWeek(new Date(`${weekStart}T12:00:00`)));
+  const mobileDays = useMemo(() => dateRangeDates(mobileWeekStart, 7), [mobileWeekStart]);
+  function moveMobileWeek(direction: -1 | 1) {
+    onSetPlannerStart(formatDateKey(addDays(mobileDays[0], direction * 7)));
+  }
+  function openMobileRecipe(id: string, meal?: PlannedRecipePortions) { onOpenRecipe(id, meal, true); }
   const [mobileOptionsOpen, setMobileOptionsOpen] = useState(false);
   const [autoPlanStart, setAutoPlanStart] = useState(weekStart);
   const [autoPlanEnd, setAutoPlanEnd] = useState(() =>
@@ -3815,9 +3822,8 @@ function PlannerView({
   }, [recipes, recipeReactions, recipePreferenceScores, dinnerAttendance, dayNotes]);
 
   useEffect(() => {
-    const displayedDates = days.map(formatDateKey);
-    if (!displayedDates.includes(selectedMobileDate)) setSelectedMobileDate(displayedDates[0] ?? weekStart);
-  }, [days, selectedMobileDate, weekStart]);
+    if (!mobileDays.some(day => formatDateKey(day) === selectedMobileDate)) setSelectedMobileDate(mobileWeekStart);
+  }, [mobileDays, selectedMobileDate, mobileWeekStart]);
 
   function changeAutoPlanStart(value: string) {
     if (!value) return;
@@ -3978,14 +3984,14 @@ function PlannerView({
       <section className="mobile-planner-shell" aria-label="Mobile meal planner">
         <div className="mobile-planner-toolbar">
           <div className="mobile-range-row">
-            <button className="mobile-icon-button" type="button" title="Previous range" onClick={() => onMoveWeek(-1)}>
+            <button className="mobile-icon-button" type="button" aria-label="Previous week" onClick={() => moveMobileWeek(-1)}>
               <ChevronLeft size={20} />
             </button>
-            <button className="mobile-range-title" type="button" onClick={onThisWeek}>
-              <span>{plannerDayCount === 7 ? "Week" : "Two weeks"}</span>
-              <strong>{dateFormatter.format(new Date(`${weekStart}T12:00:00`))} - {dateFormatter.format(new Date(`${endDate}T12:00:00`))}</strong>
+            <button className="mobile-range-title" type="button" title="Return to this week" onClick={onThisWeek}>
+              <span>{mobileDays.some(day => formatDateKey(day) === todayKey) ? "This week" : "Week"}</span>
+              <strong>{mobileWeekFormatter.format(mobileDays[0])} – {mobileWeekFormatter.format(mobileDays[6])}</strong>
             </button>
-            <button className="mobile-icon-button" type="button" title="Next range" onClick={() => onMoveWeek(1)}>
+            <button className="mobile-icon-button" type="button" aria-label="Next week" onClick={() => moveMobileWeek(1)}>
               <ChevronRight size={20} />
             </button>
             <button
@@ -3999,22 +4005,16 @@ function PlannerView({
             </button>
           </div>
 
-          <div className="mobile-planner-switches">
-            <div className="segmented-control compact-segmented" aria-label="Planner days shown">
-              <button className={classNames(plannerDayCount === 7 && "active")} type="button" onClick={() => onSetPlannerDayCount(7)}>7 days</button>
-              <button className={classNames(plannerDayCount === 14 && "active")} type="button" onClick={() => onSetPlannerDayCount(14)}>14 days</button>
-            </div>
-            <div className="segmented-control compact-segmented" aria-label="Mobile planner view">
-              <button className={classNames(mobilePlannerMode === "overview" && "active")} type="button" onClick={() => setMobilePlannerMode("overview")}>Overview</button>
-              <button className={classNames(mobilePlannerMode === "day" && "active")} type="button" onClick={() => setMobilePlannerMode("day")}>Edit day</button>
-            </div>
-          </div>
-
           {mobileOptionsOpen ? (
             <div className="mobile-planner-options">
               <label>
-                Start date
-                <input type="date" value={weekStart} onChange={(event) => onSetPlannerStart(event.target.value)} />
+                Jump to week containing
+                <input type="date" value={mobileWeekStart} onChange={event => {
+                  if (!event.target.value) return;
+                  setSelectedMobileDate(event.target.value);
+                  onSetPlannerStart(formatDateKey(startOfWeek(new Date(`${event.target.value}T12:00:00`))));
+                  setMobileOptionsOpen(false);
+                }} />
               </label>
               <div className="button-row">
                 <button className="icon-text-button" type="button" onClick={() => { onThisWeek(); setMobileOptionsOpen(false); }}>
@@ -4026,29 +4026,18 @@ function PlannerView({
           ) : null}
         </div>
 
-        <div className="mobile-planner-tools">
-          <button className="icon-text-button" type="button" onClick={() => setMobilePlannerTool("use-up")}>
-            <Sparkles size={16} />
-            Use up food
-          </button>
-          <button className="icon-text-button" type="button" onClick={() => setMobilePlannerTool("auto-plan")}>
-            <Wand2 size={16} />
-            Auto-plan
-          </button>
-        </div>
-
         {mobilePlannerMode === "overview" ? (
           <div className="mobile-week-overview">
-            {days.map((date, index) => {
+            {mobileDays.map(date => {
               const dateKey = formatDateKey(date);
               const mealsForDay = plannedMeals.filter(
                 (meal) => meal.date === dateKey && visibleSlots.includes(meal.slot) && (meal.recipeId || meal.manualTitle)
-              );
+              ).sort((a, b) => mealSlots.indexOf(a.slot) - mealSlots.indexOf(b.slot));
               const note = dayNotes[dateKey]?.trim();
 
               return (
                 <div
-                  className={classNames("mobile-overview-day", index === 7 && "second-week", dateKey === todayKey && "is-today")}
+                  className={classNames("mobile-overview-day", dateKey === todayKey && "is-today")}
                   aria-current={dateKey === todayKey ? "date" : undefined}
                   key={dateKey}
                 >
@@ -4065,10 +4054,9 @@ function PlannerView({
                         const Row = recipe ? "button" : "span";
                         return (
                           <Row className="mobile-overview-meal" key={meal.id} type={recipe ? "button" : undefined}
-                            onClick={recipe ? () => onOpenRecipe(recipe.id, meal) : undefined}>
+                            onClick={recipe ? () => openMobileRecipe(recipe.id, meal) : undefined}>
                             <em>{labelMealSlot(meal.slot)}</em>
                             <strong>{recipe?.title ?? meal.manualTitle}</strong>
-                            <b>{meal.peopleCount}</b>
                           </Row>
                         );
                       })
@@ -4086,8 +4074,11 @@ function PlannerView({
           </div>
         ) : (
           <div className="mobile-day-planner">
+            <button className="text-button mobile-week-back" type="button" onClick={() => setMobilePlannerMode("overview")}>
+              <ChevronLeft size={16} /> Week overview
+            </button>
             <div className="mobile-date-strip" aria-label="Choose a day to edit">
-              {days.map((date) => {
+              {mobileDays.map((date) => {
                 const dateKey = formatDateKey(date);
                 const mealCount = plannedMeals.filter((meal) => meal.date === dateKey && visibleSlots.includes(meal.slot)).length;
                 return (
@@ -4133,7 +4124,7 @@ function PlannerView({
                           <MobileMealCard
                             meal={meal}
                             recipe={meal.recipeId ? recipes.find((item) => item.id === meal.recipeId) : undefined}
-                            days={days}
+                            days={mobileDays}
                             visibleSlots={visibleSlots}
                             ingredientAliases={ingredientAliases}
                             recipeFrequency={meal.recipeId ? recipeFrequencies[meal.recipeId] ?? 0 : 0}
@@ -4141,7 +4132,7 @@ function PlannerView({
                             onRemoveMeal={onRemoveMeal}
                             onUpdateMeal={onUpdateMeal}
                             onAddLeftovers={onAddLeftovers}
-                            onOpenRecipe={onOpenRecipe}
+                            onOpenRecipe={openMobileRecipe}
                             key={meal.id}
                           />
                         ))}
@@ -4160,16 +4151,7 @@ function PlannerView({
         )}
       </section>
 
-      <section
-          className={classNames("use-up-planner", Boolean(mobilePlannerTool) && "mobile-tool-open")}
-        data-mobile-tool={mobilePlannerTool ?? undefined}
-      >
-        <div className="mobile-sheet-heading">
-          <strong>{mobilePlannerTool === "auto-plan" ? "Auto-plan dinners" : "Use up food"}</strong>
-          <button className="mobile-icon-button" type="button" title="Close planning tool" onClick={() => setMobilePlannerTool(null)}>
-            <X size={19} />
-          </button>
-        </div>
+      <section className="use-up-planner">
         <div className="use-up-heading">
           <div>
             <p className="eyebrow">Use what is already at home</p>
@@ -5053,6 +5035,7 @@ function RecipePickerButton({
 function RecipeDetailModal({
   recipe,
   initiallyCooking,
+  compact,
   portions,
   imageUrl,
   reaction,
@@ -5063,6 +5046,7 @@ function RecipeDetailModal({
 }: {
   recipe: Recipe;
   initiallyCooking: boolean;
+  compact: boolean;
   imageUrl?: string;
   reaction?: RecipeReaction;
   popularity?: RecipePopularitySummary;
@@ -5076,6 +5060,19 @@ function RecipeDetailModal({
   const [cooking, setCooking] = useState(initiallyCooking);
   const sourceLabel = recipe.source && !isHttpUrl(recipe.source) ? recipe.source : undefined;
   const sourceUrl = recipe.sourceUrl ?? (recipe.source && isHttpUrl(recipe.source) ? recipe.source : undefined);
+  const DetailsGroup = compact ? "details" : Fragment;
+  const photo = imageUrl && <img className="recipe-detail-image" src={imageUrl} alt={recipe.title} />;
+  const editButton = <button className="icon-text-button" type="button" onClick={() => onEditRecipe(recipe)}>
+    <Wand2 size={18} /> Edit
+  </button>;
+  const secondaryMeta = <>
+    <span>{recipe.mealTypes.map(labelRecipeMealType).join(", ")}</span>
+    {recipe.prepMinutes ? <span>{recipe.prepMinutes} mins prep</span> : null}
+    {recipe.cookMinutes ? <span>{recipe.cookMinutes} mins cook</span> : null}
+    {sourceLabel || sourceUrl ? <span>Source: {sourceUrl
+      ? <a href={sourceUrl} target="_blank" rel="noreferrer">{sourceLabel ?? "link"}</a>
+      : sourceLabel}</span> : null}
+  </>;
   const dialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -5090,7 +5087,7 @@ function RecipeDetailModal({
   return (
     <dialog className={classNames("modal-backdrop recipe-detail-backdrop", cooking && "cook-backdrop")} ref={dialogRef} aria-label={recipe.title}
       onCancel={event => { event.preventDefault(); onClose(); }} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="modal-panel recipe-detail-modal">
+      <section className={classNames("modal-panel recipe-detail-modal", compact && !cooking && "planner-recipe-summary")}>
         <div className="modal-heading">
           <div>
             <p className="eyebrow">{cooking ? "Cooking" : "Recipe"}</p>
@@ -5100,10 +5097,7 @@ function RecipeDetailModal({
             <button className="icon-text-button" type="button" onClick={() => setCooking(value => !value)}>
               {cooking ? <ListChecks size={18} /> : <ChefHat size={18} />}{cooking ? "Recipe details" : "Cook"}
             </button>
-            {!cooking && <button className="icon-text-button" type="button" onClick={() => onEditRecipe(recipe)}>
-              <Wand2 size={18} />
-              Edit
-            </button>}
+            {!cooking && !compact && editButton}
             <button className="icon-button" title="Close" onClick={onClose}>
               <X size={18} />
             </button>
@@ -5113,34 +5107,26 @@ function RecipeDetailModal({
         <CookingView active={cooking} recipe={recipe} ingredients={ingredients} portions={portions}
           sourceUrl={isHttpUrl(sourceUrl) ? sourceUrl : undefined} minutes={totalMinutes} onFinish={onClose} />
         {!cooking && <>
-        {imageUrl ? <img className="recipe-detail-image" src={imageUrl} alt={recipe.title} /> : null}
+        {!compact && photo}
 
         <div className="recipe-meta-row">
           <span>
             <Users size={16} />
             {portions ? `${portions.peopleCount} planned portion${portions.peopleCount === 1 ? "" : "s"}` : `Serves ${recipe.servings}`}
           </span>
-          <span>{recipe.mealTypes.map(labelRecipeMealType).join(", ")}</span>
           <span>
             <Clock size={16} />
             {totalMinutes ? `${totalMinutes} mins total` : "Time not set"}
           </span>
-          {recipe.prepMinutes ? <span>{recipe.prepMinutes} mins prep</span> : null}
-          {recipe.cookMinutes ? <span>{recipe.cookMinutes} mins cook</span> : null}
-          {sourceLabel || sourceUrl ? (
-            <span>
-              Source:{" "}
-              {sourceUrl ? (
-                <a href={sourceUrl} target="_blank" rel="noreferrer">
-                  {sourceLabel ?? "link"}
-                </a>
-              ) : (
-                sourceLabel
-              )}
-            </span>
-          ) : null}
+          {!compact && secondaryMeta}
         </div>
 
+        <DetailsGroup>
+        {compact && <>
+          <summary>More recipe details</summary>
+          {photo}
+          <div className="recipe-meta-row">{secondaryMeta}</div>
+        </>}
         <div className="tag-row">
           <span className={recipe.visibility !== "global" ? "household-only-tag" : undefined}>{recipe.visibility === "global" ? "all households" : "this household"}</span>
           {[...displayRecipeTags(recipe), ...preferenceTags(recipe), ...sourceTags(recipe)].map((tag) => (
@@ -5199,6 +5185,8 @@ function RecipeDetailModal({
             <p style={{ whiteSpace: "pre-line" }}>{recipe.notes}</p>
           </section>
         ) : null}
+        {compact && editButton}
+        </DetailsGroup>
         </>}
       </section>
     </dialog>

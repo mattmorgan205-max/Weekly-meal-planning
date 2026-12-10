@@ -5,7 +5,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     for (const width of [1366, 390, 320]) {
-      const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width < 600 });
+      const page = await browser.newPage({ viewport: { width, height: width === 320 ? 568 : 800 }, hasTouch: width < 600 });
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       await page.route(/^https:/, route => route.abort());
@@ -13,7 +13,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         const now = new Date();
         const date = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
         const recipe = {
-          id: "curry", title: "Chickpea curry", servings: 4, mealTypes: ["dinner"], tags: [],
+          id: "curry", title: "Chickpea curry", servings: 4, mealTypes: ["dinner"], tags: ["vegetarian"], prepMinutes: 10, cookMinutes: 20,
           createdAt: date, updatedAt: date, instructions: ["Soften the onion.", "Stir in the chickpeas and simmer.", "Serve with rice."],
           ingredients: [{ id: "beans", name: "chickpeas", quantity: 2, unit: "can", packSize: 400, packUnit: "g", category: "Pantry",
             originalLine: "2 x 400g tins of chickpeas", note: "2 x 400g tins of chickpeas" },
@@ -21,7 +21,19 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         };
         const meal = { id: "dinner", date, slot: "dinner", recipeId: recipe.id, peopleCount: 2, portionSource: "manual",
           extraSideIngredients: [{ id: "rice", name: "rice", quantity: 80, unit: "g", category: "Pantry", note: "Rinse before cooking" }] };
-        localStorage.setItem("weekwise-meal-planner-v1", JSON.stringify({ recipes: [recipe], plannedMeals: [meal] }));
+        const soup = { ...recipe, id: "soup", title: "Lentil soup" };
+        const pie = { ...recipe, id: "pie", title: "Sweet potato and lentil pie" };
+        const monday = new Date(now);
+        monday.setDate(now.getDate() - (now.getDay() + 6) % 7);
+        const plannedMeals = [];
+        for (let n = 0; n < 7; n++) {
+          const day = new Date(monday);
+          day.setDate(monday.getDate() + n);
+          const key = [day.getFullYear(), String(day.getMonth() + 1).padStart(2, "0"), String(day.getDate()).padStart(2, "0")].join("-");
+          plannedMeals.push(key === date ? meal : { ...meal, id: "d" + n, date: key, recipeId: pie.id },
+            { ...meal, id: "l" + n, date: key, slot: "lunch", recipeId: soup.id });
+        }
+        localStorage.setItem("weekwise-meal-planner-v1", JSON.stringify({ recipes: [recipe, soup, pie], plannedMeals }));
         sessionStorage.setItem("weekwise.activeView", "planner");
         const mock = window.locks = { requests: 0, releases: 0, deny: false, last: null };
         Object.defineProperty(navigator, "wakeLock", { value: width === 320 ? undefined : { async request(type) {
@@ -35,6 +47,32 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         } } });
       }, { width });
       await page.goto(process.env.TEST_URL || "http://127.0.0.1:3020");
+      if (width < 600) {
+        const planner = page.getByRole("region", { name: "Mobile meal planner" });
+        const days = planner.locator(".mobile-overview-day");
+        await planner.getByRole("button", { name: /Lunch Lentil soup/i }).first().waitFor();
+        assert.equal(await days.count(), 7);
+        for (const day of await days.all()) assert.deepEqual(await day.locator(".mobile-overview-meal em").allTextContents(), ["Lunch", "Dinner"]);
+        assert.deepEqual(await days.locator(".mobile-overview-date strong").allTextContents(), ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+        assert(await days.last().evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector(".sidebar").getBoundingClientRect().top));
+        assert.equal(await planner.getByRole("button", { name: /Auto-plan|Use up food|14 days/i }).count(), 0);
+        const range = planner.locator(".mobile-range-title");
+        const thisWeek = await range.innerText();
+        const mondayDate = Number(await days.first().locator(".mobile-overview-date b").innerText());
+        await planner.getByRole("button", { name: "Next week" }).click();
+        assert.notEqual(await range.innerText(), thisWeek);
+        const expectedMonday = new Date();
+        expectedMonday.setDate(expectedMonday.getDate() + 7 - (expectedMonday.getDay() + 6) % 7);
+        assert.equal(Number(await days.first().locator(".mobile-overview-date b").innerText()), expectedMonday.getDate());
+        assert.equal(await days.count(), 7);
+        await planner.getByRole("button", { name: "Previous week" }).click();
+        assert.equal(await range.innerText(), thisWeek);
+        assert.equal(Number(await days.first().locator(".mobile-overview-date b").innerText()), mondayDate);
+        await days.last().getByRole("button", { name: /^Edit / }).click();
+        assert.equal(await planner.locator(".mobile-date-strip button").count(), 7);
+        await planner.getByRole("button", { name: "Week overview" }).click();
+        if (process.env.COOK_SCREENSHOTS) await page.screenshot({path: "/tmp/weekwise-planner-" + width + ".png"});
+      }
       const trigger = page.locator(width > 600 ? ".meal-card-main:visible" : ".mobile-overview-meal:visible")
         .filter({ hasText: "Chickpea curry" });
       await trigger.click();
@@ -42,7 +80,20 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       const wake = dialog.getByRole("switch", { name: "Keep screen awake" });
       const cook = dialog.getByRole("button", { name: "Cook", exact: true });
       await dialog.getByText("2 planned portions", { exact: true }).waitFor();
-      await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+      await dialog.getByText("30 mins total", { exact: true }).waitFor();
+      async function checkDetails() {
+        if (width < 600) {
+          const more = dialog.locator("summary", { hasText: "More recipe details" });
+          await more.waitFor();
+          assert(!await dialog.getByRole("heading", { name: "Your rating" }).isVisible());
+          assert(!await dialog.locator(".tag-row").isVisible());
+          await more.click();
+          await dialog.getByRole("heading", { name: "Ingredients" }).waitFor();
+          assert(await dialog.locator(".tag-row").isVisible());
+          await more.click();
+        } else await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+      }
+      await checkDetails();
       assert.equal(await wake.count(), 0);
       await cook.click();
       const ingredients = dialog.getByRole("region", { name: "Ingredients" });
@@ -104,7 +155,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       assert(await dialog.locator(".modal-panel").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
       if (process.env.COOK_SCREENSHOTS) await dialog.screenshot({ path: "/tmp/weekwise-cooking-" + width + ".png" });
       await dialog.getByRole("button", { name: "Recipe details" }).click();
-      await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+      await checkDetails();
       if (width !== 320) await page.waitForFunction(() => window.locks.last.released);
       await cook.click();
       await currentStep(1);
@@ -119,7 +170,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       if (width !== 320) await page.waitForFunction(() => window.locks.last.released);
       assert(await trigger.evaluate(el => el === document.activeElement));
       await trigger.click();
-      await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+      await checkDetails();
       await cook.click();
       await currentStep(0);
       if (width !== 320) await wake.check();

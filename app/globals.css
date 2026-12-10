@@ -692,8 +692,7 @@ h3 {
   padding-bottom: 8px;
 }
 
-.mobile-planner-shell,
-.mobile-sheet-heading {
+.mobile-planner-shell {
   display: none;
 }
 
@@ -1350,6 +1349,12 @@ h3 {
 .recipe-detail-modal {
   width: min(880px, 100%);
 }
+.planner-recipe-summary { max-height: calc(100dvh - 36px); }
+.planner-recipe-summary .modal-heading { flex-wrap: wrap; gap: 8px; }
+.planner-recipe-summary .modal-heading h2 { overflow-wrap: anywhere; }
+.planner-recipe-summary details { min-width: 0; border-top: 1px solid var(--line); }
+.planner-recipe-summary summary { padding-block: 12px; color: var(--green-dark); font-weight: 700; cursor: pointer; }
+.planner-recipe-summary details[open] > :not(summary) { margin-block-end: 12px; }
 
 .cooking-view { container: cook / inline-size; }
 .cook-backdrop .recipe-detail-modal { min-width: 0; max-height: calc(100dvh - 36px); }
@@ -2925,14 +2930,13 @@ h3 {
 
   .mobile-planner-shell {
     display: grid;
-    gap: 10px;
+    gap: 4px;
   }
 
   .mobile-planner-toolbar {
     display: grid;
     gap: 8px;
-    padding-bottom: 9px;
-    border-bottom: 1px solid var(--line);
+    padding-bottom: 2px;
   }
 
   .mobile-range-row {
@@ -2983,24 +2987,6 @@ h3 {
     white-space: nowrap;
   }
 
-  .mobile-planner-switches {
-    display: grid;
-    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
-    gap: 6px;
-  }
-
-  .compact-segmented {
-    width: 100%;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    padding: 3px;
-  }
-
-  .compact-segmented button {
-    min-height: 32px;
-    padding: 0 5px;
-    font-size: 0.74rem;
-  }
-
   .mobile-planner-options {
     display: grid;
     gap: 8px;
@@ -3041,18 +3027,6 @@ h3 {
     grid-column: 1 / -1;
   }
 
-  .mobile-planner-tools {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
-
-  .mobile-planner-tools .icon-text-button {
-    min-height: 38px;
-    padding: 0 8px;
-    font-size: 0.78rem;
-  }
-
   .mobile-week-overview {
     display: grid;
     border-top: 1px solid var(--line);
@@ -3062,22 +3036,17 @@ h3 {
     position: relative;
     isolation: isolate;
     min-width: 0;
-    min-height: 62px;
+    min-height: 48px;
     display: grid;
-    grid-template-columns: 42px minmax(0, 1fr) 20px;
-    gap: 9px;
+    grid-template-columns: 38px minmax(0, 1fr) 18px;
+    gap: 5px;
     align-items: center;
     border: 0;
     border-bottom: 1px solid var(--line);
-    padding: 9px 4px;
+    padding: 3px 4px;
     background: transparent;
     color: var(--ink);
     text-align: left;
-  }
-
-  .mobile-overview-day.second-week {
-    margin-top: 8px;
-    border-top: 3px solid #91bda2;
   }
 
   .mobile-overview-day.is-today {
@@ -3114,7 +3083,7 @@ h3 {
   button.mobile-overview-meal {
     position: relative;
     z-index: 1;
-    min-height: 28px;
+    min-height: 30px;
     align-content: center;
   }
 
@@ -3129,7 +3098,7 @@ h3 {
   .mobile-overview-content {
     min-width: 0;
     display: grid;
-    gap: 4px;
+    gap: 1px;
   }
 
   .mobile-overview-content > small {
@@ -3144,7 +3113,7 @@ h3 {
   .mobile-overview-meal {
     min-width: 0;
     display: grid;
-    grid-template-columns: 60px minmax(0, 1fr) 18px;
+    grid-template-columns: 48px minmax(0, 1fr);
     gap: 4px;
     align-items: baseline;
   }
@@ -3162,15 +3131,9 @@ h3 {
 
   .mobile-overview-meal strong {
     overflow: hidden;
-    font-size: 0.78rem;
+    font-size: 0.85rem;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .mobile-overview-meal b {
-    color: var(--muted);
-    font-size: 0.7rem;
-    text-align: right;
   }
 
   .mobile-overview-empty {
@@ -3182,12 +3145,12 @@ h3 {
     display: grid;
     gap: 10px;
   }
+  .mobile-week-back { justify-self: start; }
 
   .mobile-date-strip {
     display: grid;
-    grid-auto-columns: 48px;
-    grid-auto-flow: column;
-    gap: 5px;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 3px;
     overflow-x: auto;
     padding: 2px 0 5px;
     scrollbar-width: none;
@@ -3447,58 +3410,11 @@ h3 {
     display: none;
   }
 
-  .use-up-planner.mobile-tool-open {
-    position: fixed;
-    inset: 8px 0 calc(62px + env(safe-area-inset-bottom));
-    z-index: 45;
-    display: grid;
-    align-content: start;
-    gap: 12px;
-    overflow-y: auto;
-    padding: 0 14px 24px;
-    border: 0;
-    background: var(--paper);
-  }
+}
 
-  .mobile-sheet-heading {
-    position: sticky;
-    top: 0;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 52px;
-    padding: 6px 0;
-    border-bottom: 1px solid var(--line);
-    background: rgba(251, 248, 241, 0.97);
-  }
-
-  .use-up-planner[data-mobile-tool="use-up"] .auto-plan-dinners {
-    display: none;
-  }
-
-  .use-up-planner[data-mobile-tool="auto-plan"] > .use-up-heading,
-  .use-up-planner[data-mobile-tool="auto-plan"] > .use-up-layout {
-    display: none;
-  }
-
-  .use-up-planner.mobile-tool-open .use-up-layout,
-  .use-up-planner.mobile-tool-open .use-up-results,
-  .use-up-planner.mobile-tool-open .auto-plan-controls,
-  .use-up-planner.mobile-tool-open .auto-plan-row {
-    grid-template-columns: 1fr;
-  }
-
-  .use-up-planner.mobile-tool-open .use-up-input textarea,
-  .use-up-planner.mobile-tool-open .use-up-empty {
-    min-height: 120px;
-  }
-
-  .use-up-planner.mobile-tool-open .auto-plan-actions {
-    display: grid;
-    grid-template-columns: 1fr;
-  }
-
+@media (max-width: 760px) and (max-height: 680px) {
+  .mobile-overview-day { padding-block: 2px; }
+  button.mobile-overview-meal { min-height: 24px; }
 }
 
 .sync-conflict-notice { margin-bottom: 20px; padding: 16px; border: 1px solid #b07520; background: #fff9ea; color: #302817; }
