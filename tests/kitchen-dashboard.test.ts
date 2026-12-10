@@ -7,6 +7,8 @@ import {
   createShop,
   migrateGuidedState,
   pendingKitchenRange,
+  requiredShopItems,
+  requirementSignature,
   startNextShop,
 } from "../lib/guided-shop";
 import { applyKitchenAction, kitchenView, parseKitchenAction } from "../lib/kitchen-dashboard";
@@ -59,6 +61,8 @@ test("an extra follows the active shop through finalisation; late extras enter t
   state = applyKitchenAction(state, extra);
   assert.equal(addedShopExtras(state, state.guidedShop!).length, 1);
   assert.equal(applyKitchenAction(state, extra), state);
+  const bought = state.manualShoppingItems[0];
+  state.guidedShop!.basketChecks[bought.id] = requirementSignature(bought);
   state.guidedShop!.completedAt = "2026-12-10T13:00:00Z";
   const queued = { ...extra, line: "Dish soap", requestId: "b".repeat(32) };
   state = applyKitchenAction(state, queued);
@@ -69,6 +73,9 @@ test("an extra follows the active shop through finalisation; late extras enter t
     ["dish soap"],
   );
   assert.equal(applyKitchenAction(next, queued), next);
+  const soap = addedShopExtras(next, next.guidedShop!)[0];
+  next.guidedShop!.basketChecks[soap.id] = requirementSignature(soap);
+  next.guidedShop!.completedAt = "2026-12-26T12:00:00Z";
   next = startNextShop(next, "2026-12-27", "2027-01-02");
   assert.equal(addedShopExtras(next, next.guidedShop!).length, 0);
   const first = household();
@@ -153,4 +160,57 @@ test("a device opening the next shop claims an extra queued concurrently by the 
   const reopened = { ...wall, guidedShop: { ...original.guidedShop!, completedAt: undefined } };
   assert.equal(assignPendingKitchenExtras(reopened).manualShoppingItems[0].shoppingRangeKey, pendingKitchenRange);
   sync.close();
+});
+
+test("only wall requests are returned, with their original text, even after Weekwise edits or removes a row", () => {
+  let state = household();
+  const request = {type: "extra", line: "2 lemons", requestId: "1".repeat(32)} as const;
+  state = applyKitchenAction(state, request);
+  const row = state.manualShoppingItems[0];
+  const kitchen = (s: AppState) => kitchenView(s, 1, "2026-12-07").extras;
+  const original = kitchen(state);
+  state.manualShoppingItems = [{...row, name: "Changed in Weekwise"}, {...row, id: "manual_native", name: "Weekwise only"}];
+  assert.deepEqual(kitchen(state), original);
+  state.manualShoppingItems = state.manualShoppingItems.filter(item => item.id !== row.id);
+  assert.equal(kitchen(state)[0].pending, true);
+  assert.equal(applyKitchenAction(state, request), state);
+  state = startNextShop(state, "2026-12-20", "2026-12-26");
+  assert.deepEqual(kitchen(state), original);
+  assert.equal(addedShopExtras(state, state.guidedShop!).filter(item => item.id === row.id).length, 1);
+});
+
+test("both a current basket tick and shop completion are required; unbought requests follow the next shop", () => {
+  let state = household();
+  const submit = (s: AppState, line: string, id: string) => applyKitchenAction(s, {type: "extra", line, requestId: id.repeat(32)});
+  for (const [line, id] of [["Apples","1"], ["Soap","2"], ["Oats","3"]]) state = submit(state, line, id);
+  const [apples, soap, oats] = state.manualShoppingItems;
+  const visible = (s: AppState) => kitchenView(s, 5, "2026-12-07").extras.map(i => i.id);
+  state.guidedShop!.basketChecks[apples.id] = requirementSignature(apples);
+  state.guidedShop!.basketChecks[oats.id] = "obsolete quantity";
+  assert.deepEqual(visible(state), [apples.id, soap.id, oats.id]);
+  state.guidedShop!.completedAt = "2026-12-19T12:00:00Z";
+  assert.deepEqual(visible(state), [soap.id, oats.id]);
+  state = submit(state, "Shampoo", "4");
+  const shampoo = state.manualShoppingItems.at(-1)!;
+  assert.ok(kitchenView(state, 5, "2026-12-07").extras.every(i => i.pending));
+  const next = startNextShop(state, "2026-12-20", "2026-12-26");
+  assert.deepEqual(addedShopExtras(next, next.guidedShop!).map(i => i.id).sort(), [soap.id,oats.id,shampoo.id].sort());
+  assert.deepEqual(visible(next), [soap.id, oats.id, shampoo.id]);
+  assert.deepEqual(submit(next, "Apples", "1"), next);
+  const unfinished = {...state, guidedShop: {...state.guidedShop!, completedAt: undefined},
+    kitchenShoppingRequests: undefined, manualShoppingItems: [apples, soap]};
+  assert.deepEqual(visible(startNextShop(unfinished, "2026-12-20", "2026-12-26")), [apples.id, soap.id]);
+});
+
+test("purchasing a matched shopping row fulfils its dashboard contributions", () => {
+  let state = applyKitchenAction(household(), {type:"extra", line:"2 lemons", requestId:"c".repeat(32)});
+  const row = state.manualShoppingItems[0];
+  state.manualShoppingItems.push({...row, id:"manual_limes", name:"Limes", canonicalName:"limes"});
+  state.settings.shoppingMatches = {limes: row.canonicalName!};
+  const matched = requiredShopItems(state, state.guidedShop!).find(item => item.matchedParts?.some(part => part.id === row.id))!;
+  assert.ok(matched);
+  state.guidedShop!.basketChecks[matched.id] = requirementSignature(matched);
+  assert.equal(kitchenView(state, 1, "2026-12-07").extras.length, 1);
+  state.guidedShop!.completedAt = "2026-12-19T12:00:00Z";
+  assert.equal(kitchenView(state, 1, "2026-12-07").extras.length, 0);
 });

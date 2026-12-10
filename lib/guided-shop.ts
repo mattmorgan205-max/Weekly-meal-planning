@@ -3,6 +3,7 @@ import {
   type AppState, type DinnerAttendance, type GuidedShop,
   type HouseholdDiner, type PlannedMeal, type Recipe, type ShoppingListItem, type ShoppingIngredientSource, type ShoppingCorrection, type SupplyCheck, type Weekday
 } from "./domain";
+import { createManualShoppingItemFromLine } from "./shopping-extras";
 import { snackShoppingMeals } from "./snacks";
 import { normalizeDinerColors } from "./diner-colors";
 import { preferenceTags } from "./recipe-tags";
@@ -144,22 +145,67 @@ export function createShop(startDate: string, endDate: string, id = createId("sh
   return { id, startDate, endDate, step: 0, method: "checklist", supplyChecks: {}, basketChecks: {}, excludedRecipeIds: [] };
 }
 
-// A wall-screen extra can arrive between two shops. Assign it once when the
-// household opens its next shop, including the first shop in a legacy snapshot.
 export const pendingKitchenRange = "next-kitchen-shop";
+export const isKitchenExtra = (id: string) => /^wall_[a-f0-9]{32}$/.test(id);
+
+// Keep the original dashboard requests separate from editable Weekwise shopping rows.
+// On older devices the wall request ID already identifies the original submission.
 export function assignPendingKitchenExtras(state: AppState): AppState {
-  const shop = state.guidedShop;
-  if (!shop || shop.completedAt) return state;
-  const ready = (item: ShoppingListItem) => item.shoppingRangeKey === pendingKitchenRange && item.kitchenAfterShopId !== shop.id;
-  if (!state.manualShoppingItems?.some(ready)) return state;
-  return { ...state, manualShoppingItems: state.manualShoppingItems.map(item => {
-    if (!ready(item)) return item;
-    const { kitchenAfterShopId, ...extra } = item;
-    return { ...extra, shoppingRangeKey: shopRangeKey(shop) };
-  }) };
+  const shop = state.guidedShop, range = shop && shopRangeKey(shop);
+  const rows = new Map(state.manualShoppingItems.filter(i => isKitchenExtra(i.id)).map(i => [i.id, i]));
+  const requests = { ...state.kitchenShoppingRequests };
+  let changed = false;
+  for (const [id, row] of rows) {
+    if (requests[id]) continue;
+    const shopId = row.shoppingRangeKey === range ? shop?.id : row.kitchenAfterShopId;
+    requests[id] = { name: row.name, displayQuantity: row.displayQuantity, ...(shopId ? { shopId } : {}) };
+    changed = true;
+  }
+
+  if (shop?.completedAt && Object.values(shop.basketChecks).some(Boolean)
+      && [...rows].some(([id, row]) => row.shoppingRangeKey === range && !requests[id].bought)) {
+    for (const { buy } of resolveShop(requiredShopItems(state, shop), shop)) {
+      if (!buy?.checked) continue;
+      for (const part of matchParts(buy)) {
+        if (!requests[part.id] || requests[part.id].bought) continue;
+        requests[part.id] = { ...requests[part.id], shopId: shop.id, bought: true };
+        changed = true;
+      }
+    }
+  }
+
+  const replacements = new Map<string, ShoppingListItem>();
+  if (shop && range && !shop.completedAt) {
+    for (const [id, request] of Object.entries(requests)) {
+      if (request.bought || request.shopId === shop.id) continue;
+      const row = rows.get(id) ?? createManualShoppingItemFromLine([request.displayQuantity, request.name].filter(Boolean).join(" "), range);
+      if (!row) continue;
+      const { kitchenAfterShopId, ...item } = row;
+      replacements.set(id, { ...item, id, shoppingRangeKey: range, checked: false });
+      requests[id] = { ...request, shopId: shop.id };
+      changed = true;
+    }
+  }
+  if (!changed) return state;
+  const manualShoppingItems = replacements.size ? [
+    ...state.manualShoppingItems.map(row => replacements.get(row.id) ?? row),
+    ...[...replacements.values()].filter(row => !rows.has(row.id)),
+  ] : state.manualShoppingItems;
+  return { ...state, manualShoppingItems, kitchenShoppingRequests: requests };
 }
+
+export function kitchenShoppingList(raw: AppState) {
+  const state = assignPendingKitchenExtras(raw), shop = state.guidedShop;
+  const assigned = new Set(shop && !shop.completedAt
+    ? state.manualShoppingItems.filter(i => i.shoppingRangeKey === shopRangeKey(shop)).map(i => i.id) : []);
+  return Object.entries(state.kitchenShoppingRequests ?? {}).flatMap(([id, request]) => request.bought ? [] : [{
+    id, name: request.name, quantity: request.displayQuantity, pending: !assigned.has(id),
+  }]);
+}
+
 export function startNextShop(state: AppState, start: string, end: string): AppState {
-  return assignPendingKitchenExtras({ ...state, guidedShop: createShop(start, end) });
+  // Capture checked purchases before replacing the shop that owns their basket checks.
+  return assignPendingKitchenExtras({ ...assignPendingKitchenExtras(state), guidedShop: createShop(start, end) });
 }
 
 function shoppingItemsForMeals(state: AppState, shop: GuidedShop, meals: PlannedMeal[]) {
@@ -167,7 +213,10 @@ function shoppingItemsForMeals(state: AppState, shop: GuidedShop, meals: Planned
   const hidden = Object.fromEntries(Object.entries(state.hiddenShoppingItems).filter(([key]) => key.startsWith(`${range}__`)).map(([key, value]) => [key.slice(range.length + 2), value]));
   return generateShoppingList(state.recipes, meals,
     { ...state.settings, includeStaples: true }, {}, hidden,
-    state.manualShoppingItems.filter(item => item.shoppingRangeKey === range).map(item => ({ ...item, checked: false })));
+    state.manualShoppingItems.filter(item => {
+      const request = state.kitchenShoppingRequests?.[item.id];
+      return item.shoppingRangeKey === range && !(request?.bought && request.shopId !== shop.id);
+    }).map(item => ({ ...item, checked: false })));
 }
 
 export function requiredShopItems(state: AppState, shop: GuidedShop) {

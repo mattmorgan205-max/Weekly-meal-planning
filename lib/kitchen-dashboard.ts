@@ -1,5 +1,5 @@
 import { addDays, formatDateKey, type AppState, type PlannedMeal } from "./domain";
-import { attendanceForSlot, dinnerNeedsMeal, pendingKitchenRange, shopDates } from "./guided-shop";
+import { assignPendingKitchenExtras, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, pendingKitchenRange, shopDates } from "./guided-shop";
 import { placeGuidedMeal } from "./guided-planning";
 import { createManualShoppingItemFromLine } from "./shopping-extras";
 
@@ -39,7 +39,6 @@ export function kitchenView(state: AppState, revision: number, start: string) {
   const recipes = state.recipes.filter((recipe) => recipe.mealTypes.includes("dinner"));
   const byId = new Map(state.recipes.map((recipe) => [recipe.id, recipe.title]));
   const shop = state.guidedShop;
-  const range = shop ? shop.startDate + "__" + shop.endDate : "";
   function dinnerDay(date: string) {
     const diners = attendanceForSlot(state, date, "dinner");
     return {
@@ -67,14 +66,7 @@ export function kitchenView(state: AppState, revision: number, start: string) {
           .map(dinnerDay)
       : [],
     recipes: recipes.map((r) => ({ id: r.id, title: r.title })).sort((a, b) => a.title.localeCompare(b.title)),
-    extras: state.manualShoppingItems
-      .filter((i) => i.shoppingRangeKey === range || i.shoppingRangeKey === pendingKitchenRange)
-      .map((i) => ({
-        id: i.id,
-        name: i.name,
-        quantity: i.displayQuantity,
-        pending: i.shoppingRangeKey === pendingKitchenRange,
-      })),
+    extras: kitchenShoppingList(state),
   };
 }
 
@@ -82,17 +74,17 @@ export function applyKitchenAction(state: AppState, action: KitchenAction): AppS
   const shop = state.guidedShop;
   if (action.type === "extra") {
     const id = "wall_" + action.requestId;
-    if (state.manualShoppingItems.some((i) => i.id === id)) return state;
+    if (state.kitchenShoppingRequests?.[id] || state.manualShoppingItems.some((i) => i.id === id)) return state;
     const range = shop && !shop.completedAt ? shop.startDate + "__" + shop.endDate : pendingKitchenRange;
     const item = createManualShoppingItemFromLine(action.line, range);
     if (!item) throw new Error("Enter a shopping item.");
-    return {
+    return assignPendingKitchenExtras({
       ...state,
       manualShoppingItems: [
         ...state.manualShoppingItems,
         { ...item, id, ...(shop?.completedAt ? { kitchenAfterShopId: shop.id } : {}) },
       ],
-    };
+    });
   }
   if (!shop) throw new Error("Start a weekly shop in Weekwise first.");
   const dates = shopDates(shop.startDate, shop.endDate);

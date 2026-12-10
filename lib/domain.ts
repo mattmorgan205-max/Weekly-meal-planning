@@ -148,6 +148,13 @@ export type ShoppingIngredientSource = ShoppingCorrection & {
   packLabel?: string;
 };
 
+export type KitchenShoppingRequest = {
+  name: string;
+  displayQuantity: string;
+  shopId?: string;
+  bought?: boolean;
+};
+
 export type ShoppingListItem = {
   id: string;
   shoppingRangeKey?: string;
@@ -269,6 +276,7 @@ export type AppState = {
   shoppingChecks: Record<string, boolean>;
   hiddenShoppingItems: Record<string, boolean>;
   manualShoppingItems: ShoppingListItem[];
+  kitchenShoppingRequests?: Record<string, KitchenShoppingRequest>;
   asdaProductLinks: Record<string, string>;
   asdaProductSelections: Record<string, AsdaProductSelection>;
   asdaShoppingStatus: Record<string, StoreShoppingStatus>;

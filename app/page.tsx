@@ -145,7 +145,7 @@ import { assignSnackGroup, defaultSnackGroups, snackColumn } from "@/lib/snacks"
 import { BatchRecipeGroups } from "@/components/batch-recipe-groups";
 import { BatchExtras } from "@/components/batch-extras";
 import { createManualShoppingItemFromLine, oldestShoppingAddFirst } from "@/lib/shopping-extras";
-import { assignPendingKitchenExtras, addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
+import { assignPendingKitchenExtras, addedShopExtras, isKitchenExtra, kitchenShoppingList, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
 import type { DinnerAttendance, GuidedShop, SupplyCheck } from "@/lib/domain";
 import { ingredientIncludedInShopping } from "@/lib/domain";
 import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, applyReviewSuggestion, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
@@ -818,7 +818,7 @@ function mergeManualShoppingItems(items: ShoppingListItem[]) {
 
   items.forEach((item) => {
     const canonicalName = canonicalizeIngredientName(item.canonicalName || item.name).canonicalName;
-    const key = [item.shoppingRangeKey ?? "legacy", canonicalName, item.category, item.displayQuantity.trim().toLowerCase(), item.additional ? item.id : ""].join("::");
+    const key = [item.shoppingRangeKey ?? "legacy", canonicalName, item.category, item.displayQuantity.trim().toLowerCase(), item.additional || isKitchenExtra(item.id) ? item.id : ""].join("::");
     const existing = merged.get(key);
 
     if (existing) {
@@ -1542,7 +1542,7 @@ export default function Home() {
       return;
     }
     const current = stateRef.current;
-    let next = updater(current);
+    let next = assignPendingKitchenExtras(updater(assignPendingKitchenExtras(current)));
     if (next.guidedShop?.id !== current.guidedShop?.id && next.guidedShop) next = migrateGuidedState(next, next.guidedShop.startDate, next.guidedShop.endDate);
     stateRef.current = next;
     setState(next);
@@ -3123,6 +3123,7 @@ export default function Home() {
     onCopy={copyShoppingList} onPrint={() => window.print()} />;
   const renderShopping = (mode: "all" | "extras" | "review") => <ShoppingView mode={mode}
     addedExtras={addedShopExtras(state, activeShop)}
+    queuedExtras={kitchenShoppingList(state).filter(item => item.pending)}
     items={mode === "all" ? shoppingList : buyItems} requiredItems={requiredShoppingItems} shop={activeShop} exportBlocked={exportBlocked}
     supplies={supplies} reviewActions={reviewActions} onApplyDates={applyShoppingDates}
     settings={state.settings} commonExtraProfileKey={commonExtraProfileKey}
@@ -6003,7 +6004,7 @@ function AddRecipeView({
 }
 
 function ShoppingView({
-  mode, requiredItems, addedExtras, shop, supplies, reviewActions, onApplyDates, exportBlocked,
+  mode, requiredItems, addedExtras, queuedExtras, shop, supplies, reviewActions, onApplyDates, exportBlocked,
   items,
   settings,
   commonExtraProfileKey,
@@ -6036,6 +6037,7 @@ function ShoppingView({
   mode: "all" | "extras" | "review";
   requiredItems: ShoppingListItem[];
   addedExtras: ShoppingListItem[];
+  queuedExtras: ReturnType<typeof kitchenShoppingList>;
   shop: GuidedShop;
   supplies: React.ReactNode;
   reviewActions: React.ReactNode;
@@ -6181,6 +6183,10 @@ function ShoppingView({
 
   return (
     <div className="view-stack">
+      {queuedExtras.length > 0 && <section className="added-extra-panel">
+        <h3>Dashboard extras for the next shop</h3>
+        <ul>{queuedExtras.map(item => <li key={item.id}>{[item.quantity, item.name].filter(Boolean).join(" ")}</li>)}</ul>
+      </section>}
       {mode === "all" && <section className="toolbar-band">
         <div>
           <p className="eyebrow">Generated from selected dates</p>
@@ -6382,7 +6388,7 @@ function ShoppingView({
                       <strong>{[item.displayQuantity, item.name].filter(Boolean).join(" ")}</strong>
                       <div className="added-extra-meta">
                         <span>{item.category}</span>
-                        <span>{item.manual ? "Manual extra" : item.sourceMeals.join(", ")}</span>
+                        <span>{isKitchenExtra(item.id) ? "Family dashboard" : item.manual ? "Manual extra" : item.sourceMeals.join(", ")}</span>
                         {hasSavedProduct ? (
                           <span className="saved-product-indicator">
                             <Link size={13} />
