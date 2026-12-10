@@ -1371,11 +1371,16 @@ h3 {
 .cook-columns { display: grid; gap: 20px; padding-top: 16px; }
 .cook-method, .cook-ingredients { min-width: 0; overflow-wrap: anywhere; }
 .cook-method h3 { margin: 0 0 4px; }
-.cook-steps { padding-inline-start: 1.8rem; margin: 4px 0; font-size: 1.125rem; line-height: 1.5; }
-.cook-steps li { padding: 7px 9px; border-inline-start: 3px solid transparent; white-space: pre-line; scroll-margin-block-start: 64px; }
-.cook-steps li::marker { font-weight: 700; }
-.cook-steps li[aria-current="step"] { background: var(--mint); border-color: var(--green); }
-.cook-steps li[aria-current="step"]::marker { color: var(--green-dark); }
+.cook-steps { list-style: none; padding: 0; margin: 4px 0; font-size: 1.125rem; line-height: 1.5; }
+.cook-steps li { scroll-margin-block-start: 64px; }
+.cook-steps button {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .65rem; align-items: baseline;
+  width: 100%; min-block-size: 44px; padding: 7px 9px;
+  font: inherit; color: inherit; text-align: start; white-space: pre-line;
+  background: transparent; border: 0; border-inline-start: 3px solid transparent;
+}
+.cook-steps button[aria-current="step"] { background: var(--mint); border-color: var(--green); }
+.cook-steps button[aria-current="step"] strong { color: var(--green-dark); }
 .cook-controls { position: sticky; top: 0; z-index: 1; background: var(--panel); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; padding: 5px 0; }
 .cook-controls span { margin-inline-end: auto; }
 .cook-controls button, .cook-backdrop .modal-heading button { min-height: 44px; min-width: 44px; }

@@ -99,8 +99,13 @@ export function CookingView({ active, recipe, ingredients, portions, sourceUrl, 
               <button className="primary-button" type="button" onClick={() => selectStep(index + 1)}>Next step <ArrowRight size={16} /></button>
               : <button className="primary-button" type="button" aria-label="Finish cooking" onClick={onFinish}><Check size={16} />Finish</button>}
           </div>
-          <ol className="cook-steps" ref={methodList}>{steps.map((instruction, n) =>
-            <li key={n} aria-current={n === index ? "step" : undefined}>{instruction}</li>
+          <ol className="cook-steps" role="list" ref={methodList}>{steps.map((instruction, n) =>
+            <li key={n}>
+              <button type="button" aria-current={n === index ? "step" : undefined}
+                aria-label={`Step ${n + 1}: ${instruction}`} onClick={() => setStep(n)}>
+                <strong aria-hidden="true">{n + 1}.</strong><span>{instruction}</span>
+              </button>
+            </li>
           )}</ol>
         </> : <><h3>Method</h3><p>No method saved for this recipe.</p></>}
         {sourceUrl && <a className="cook-source" href={sourceUrl} target="_blank" rel="noreferrer">Original recipe <ExternalLink size={15} /></a>}

@@ -5,7 +5,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
   const browser = await chromium.launch({ channel: "chrome" });
   try {
     for (const width of [1366, 390, 320]) {
-      const page = await browser.newPage({ viewport: { width, height: 800 } });
+      const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width < 600 });
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       await page.route(/^https:/, route => route.abort());
@@ -50,16 +50,25 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       assert.deepEqual(await ingredients.getByRole("listitem").allTextContents(), [
         "1 can (400 g each) chickpeas", "80 g rice · side · Rinse before cooking"
       ]);
-      const steps = dialog.getByRole("region", { name: "Method" }).getByRole("listitem");
+      const steps = dialog.getByRole("region", { name: "Method" }).getByRole("list").getByRole("button");
       async function currentStep(index) {
         const text = ["Soften the onion.", "Stir in the chickpeas and simmer.", "Serve with rice."];
         await dialog.getByText("Step " + (index + 1) + " of 3").waitFor();
-        assert.deepEqual(await steps.allTextContents(), text);
+        assert.equal(await steps.count(), text.length);
         for (let n = 0; n < text.length; n++) {
           assert(await steps.nth(n).isVisible());
+          assert.equal(await steps.nth(n).getAttribute("aria-label"), `Step ${n + 1}: ${text[n]}`);
           assert.equal(await steps.nth(n).getAttribute("aria-current"), n === index ? "step" : null);
         }
       }
+      await currentStep(0);
+      if (width < 600) await steps.last().tap();
+      else await steps.last().click();
+      await currentStep(2);
+      assert(await dialog.getByRole("button", { name: "Finish cooking" }).isVisible());
+      await dialog.getByRole("button", { name: "Previous step" }).click();
+      await currentStep(1);
+      await steps.first().press("Space");
       await currentStep(0);
       await dialog.getByRole("button", { name: "Next step" }).click();
       await currentStep(1);
