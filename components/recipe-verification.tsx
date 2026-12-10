@@ -2,12 +2,15 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { ImportDraft } from "@/lib/domain";
+import type { PhotoInput } from "@/lib/gemini-photo";
 import { Check, Undo2 } from "lucide-react";
 import { acceptSuggestion, applyVerification, verificationInput } from "@/lib/recipe-verification";
 import { acknowledgeReviewIssues, type ReviewIssue } from "@/lib/recipe-review";
 import { getSupabaseClient } from "@/lib/supabase-client";
 
 const messages: Record<string, string> = {
+  truncated: "Gemini reached its reply limit before finishing.",
+  timeout: "Gemini took too long to reply.",
   budget: "Monthly Gemini limit reached. Local checks only.",
   rate: "Household check limit reached. Local checks only.",
   duplicate: "Recently submitted. Retry five minutes after the last check.",
@@ -56,6 +59,27 @@ export function useRecipeVerification(email: string | null, householdId: string 
     try { localStorage.setItem(scope, value ? "yes" : "no"); } catch { /* Session only. */ }
   }
 
+  async function request(payload: PhotoInput | ReturnType<typeof verificationInput>, signal: AbortSignal) {
+    const session = (await getSupabaseClient()?.auth.getSession())?.data.session;
+    if (!enabled || consent.current !== scope || !session || session.user.email !== email || signal.aborted) {
+      return { status: "forbidden" };
+    }
+    const response = await fetch("/api/import/verify", {
+      method: "POST", signal,
+      headers: { "content-type": "application/json", authorization: "Bearer " + session.access_token },
+      body: JSON.stringify({ householdId, ...payload })
+    });
+    return response.json();
+  }
+
+  async function extractPhoto(image: string, crop: PhotoInput["crop"], signal: AbortSignal): Promise<ImportDraft> {
+    const data = await request({ mode: "photo", crop, image }, signal).catch(() => null);
+    if (data?.status === "extracted" && data.draft?.importedFrom === "photo") return data.draft;
+    if (data?.status === "unreadable") throw Error("Gemini couldn't read a complete recipe from this crop.");
+    const message = messages[data?.status] || messages.unavailable;
+    throw Error(message.replace(" Local checks only.", ""));
+  }
+
   async function check(snapshot: ImportDraft) {
     // A long-running OCR import may finish after an opt-out or household switch.
     if (!enabled || consent.current !== scope || snapshot.importedFrom === "manual" || snapshot.verification ||
@@ -67,14 +91,7 @@ export function useRecipeVerification(email: string | null, householdId: string 
     setResult({ id, message: "Checking with Gemini...", pending: true });
     let message = messages.unavailable;
     try {
-      const session = (await getSupabaseClient()?.auth.getSession())?.data.session;
-      if (!session || session.user.email !== email || controller.signal.aborted) { message = messages.forbidden; return; }
-      const response = await fetch("/api/import/verify", {
-        method: "POST", signal: controller.signal,
-        headers: { "content-type": "application/json", authorization: "Bearer " + session.access_token },
-        body: JSON.stringify({ householdId, ...verificationInput(snapshot) })
-      });
-      const data = await response.json();
+      const data = await request(verificationInput(snapshot), controller.signal);
       if (controller.signal.aborted) return;
       if (data.status !== "checked") { message = messages[data.status] || messages.unavailable; return; }
       setDraft(current => applyVerification(current, snapshot, data.findings, data.model, data.uncertain));
@@ -85,7 +102,7 @@ export function useRecipeVerification(email: string | null, householdId: string 
     }
   }
 
-  return { available, enabled, toggle, check, pending: result.id === draftId && result.pending,
+  return { available, enabled, toggle, check, extractPhoto, pending: result.id === draftId && result.pending,
     message: result.id === draftId ? result.message : "" };
 }
 
@@ -109,6 +126,7 @@ export function VerificationSummary({ draft, message, setDraft, issues, excluded
   return <>
     <div className="gemini-status">
       <strong role="status">{message || (proposals.length ? "Gemini suggestions (" + proposals.length + ")" :
+        draft.verification?.photoExtraction ? "Photo read by Gemini" :
         draft.verification?.uncertain ? "Gemini was unsure. Check against the original." : "Gemini checked")}</strong>
       {canUndo && <span><span role="status">{decision.message}</span>
         <button ref={undo} className="text-button" type="button" onClick={() => {

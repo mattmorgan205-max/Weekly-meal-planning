@@ -1284,6 +1284,14 @@ export default function Home() {
   const inboxReadOnly = cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer");
   const verification = useRecipeVerification(cloudUser, cloudLoaded && !inboxReadOnly ? activeHouseholdId : null,
     draft.id, setDraft);
+  // A slow photo response must not replace a draft edited or switched during the read.
+  useEffect(() => {
+    if (photoRequest.current) {
+      photoRequest.current.abort();
+      photoRequest.current = null;
+      setImportStatus("");
+    }
+  }, [draft, tagInput, importMode, verification.enabled]);
   const inboxReady = hasHydratedLocalState && (!supabaseConfigured || accountChecked) && draftOwner === draftScope && (!cloudUser || cloudLoaded) && !inboxReadOnly;
   const inbox = cloudUser ? (cloudLoaded && draftOwner === draftScope ? state.recipeInbox ?? {} : {}) : deviceInbox;
   const savedLinks = useMemo(() => new Set(state.recipes.map(recipe => recipeLink(recipe.sourceUrl)).filter((url): url is string => Boolean(url))), [state.recipes]);
@@ -2225,35 +2233,40 @@ export default function Home() {
     }
   }
 
-  async function sendPhotoToOnlineOcr() {
+  async function readRecipePhoto(useGemini: boolean) {
     if (!currentPhoto || importStatus) return;
-    const consent = verification.enabled
-      ? "Send the preview to OCR.Space? Google Gemini will also receive the preview and extracted recipe for checking."
-      : "Send the preview to OCR.Space to read the recipe? Gemini is off.";
+    const consent = useGemini
+      ? "Send this preview to Google Gemini to read the recipe?"
+      : "Send this preview to OCR.Space for text extraction? This will not run Gemini.";
     if (!window.confirm(consent)) return;
 
     const controller = new AbortController();
     photoRequest.current = controller;
     setPhotoError("");
-    setImportStatus("Reading photo with OCR.Space...");
+    setImportStatus(useGemini ? "Reading photo with Gemini..." : "Reading photo with OCR.Space...");
     try {
-      const formData = new FormData();
-      formData.append("source", "ocr-space");
-      formData.append("cropMode", currentPhoto.cropMode);
-      formData.append("photo", currentPhoto.file);
-      const response = await fetch("/api/import/photo", { method: "POST", body: formData, signal: controller.signal });
-      const payload: ImportDraft | { error: string } | null = await response.json().catch(() => null);
-      if (controller.signal.aborted) return;
-      if (!payload || !response.ok || "error" in payload) {
-        throw new Error(payload && "error" in payload ? payload.error : "Online OCR failed. Please try again.");
+      let payload: ImportDraft;
+      if (useGemini) {
+        payload = await verification.extractPhoto(currentPhoto.dataUrl, currentPhoto.cropMode, controller.signal);
+      } else {
+        const formData = new FormData();
+        formData.append("source", "ocr-space");
+        formData.append("cropMode", currentPhoto.cropMode);
+        formData.append("photo", currentPhoto.file);
+        const response = await fetch("/api/import/photo", { method: "POST", body: formData, signal: controller.signal });
+        const result: ImportDraft | { error: string } | null = await response.json().catch(() => null);
+        if (!result || !response.ok || "error" in result) {
+          throw new Error(result && "error" in result ? result.error : "Online OCR failed. Please try again.");
+        }
+        payload = result;
       }
-
-      setPhotoRawText(cleanOcrRecipeText(payload.rawText || payload.sourceText || ""));
-      applyDraft({ ...payload, importedFrom: "photo", source: currentPhoto.original.name, photoDataUrl: currentPhoto.dataUrl }, true);
+      if (controller.signal.aborted) return;
+      const raw = payload.rawText || payload.sourceText || "";
+      setPhotoRawText(useGemini ? raw : cleanOcrRecipeText(raw));
+      applyDraft({ ...payload, importedFrom: "photo", source: currentPhoto.original.name, photoDataUrl: currentPhoto.dataUrl });
     } catch (error) {
       if (!controller.signal.aborted) {
-        const message = error instanceof Error ? error.message : "Online OCR failed.";
-        setPhotoError(verification.enabled ? message + " Gemini did not run." : message);
+        setPhotoError(error instanceof Error ? error.message : "Photo import failed.");
       }
     } finally {
       if (photoRequest.current === controller) {
@@ -3285,7 +3298,7 @@ export default function Home() {
             importStatus={importStatus}
             onExtractText={extractFromText}
             onExtractUrl={extractFromUrl}
-            onOnlineOcr={sendPhotoToOnlineOcr}
+            onReadPhoto={readRecipePhoto}
             photoError={photoError}
 	            onReparsePhotoRawText={reparsePhotoRawText}
 	            onMoveOcrLineToIngredients={moveOcrLineToIngredients}
@@ -5209,7 +5222,7 @@ function AddRecipeView({
   importStatus,
   onExtractText,
   onExtractUrl,
-  onOnlineOcr,
+  onReadPhoto,
   photoError,
   onReparsePhotoRawText,
   onMoveOcrLineToIngredients,
@@ -5260,7 +5273,7 @@ function AddRecipeView({
   importStatus: string;
   onExtractText: (event: FormEvent) => void;
   onExtractUrl: (event: FormEvent) => void;
-  onOnlineOcr: () => void;
+  onReadPhoto: (useGemini: boolean) => void;
   photoError: string;
   onReparsePhotoRawText: () => void;
   onMoveOcrLineToIngredients: (line: string) => void;
@@ -5385,7 +5398,7 @@ function AddRecipeView({
       <section className="import-panel">
         {verification.available && <label className="toggle-line">
           <input type="checkbox" checked={verification.enabled} onChange={event => verification.toggle(event.target.checked)} />
-          Send new recipe imports and photos to Google Gemini for checks
+          Use Google Gemini to read photos and check recipe imports
         </label>}
         {!reviewingBatch && <>
         <div className="recipe-review-stage"><span>1 Import</span><span>2 Review</span><span>3 Save</span></div>
@@ -5489,19 +5502,23 @@ function AddRecipeView({
             {photoPreview && <img className="photo-preview" src={photoPreview} alt="Recipe import preview" />}
             {photoError && <small role="alert">{photoError}</small>}
             {photoFile && !photoPreview && !photoError && <small role="status">Preparing preview...</small>}
-            {photoFile && <button className="primary-button" type="button" onClick={onOnlineOcr} disabled={!photoPreview || readingPhoto}>
+            {photoFile && <button className="primary-button" type="button" onClick={() => onReadPhoto(verification.enabled)} disabled={!photoPreview || readingPhoto}>
               {readingPhoto ? <Loader2 className="spin" size={18} /> : <Sparkles size={18} />}
-              {verification.enabled ? "Online OCR + Gemini" : "Use free online OCR"}
+              {verification.enabled ? "Read photo with Gemini" : "Use free online OCR"}
             </button>}
+            {verification.enabled && photoFile && photoPreview && photoError &&
+              <button type="button" className="icon-text-button" disabled={readingPhoto} onClick={() => onReadPhoto(false)}>
+                <RefreshCw size={16} />Try free online OCR
+              </button>}
             {importStatus ? <span className="ocr-status" role="status">{importStatus}</span>
-              : !photoError && previewingDraft && (verification.message || draft.verification) ?
-                <span className="ocr-status" role="status">{verification.message || (draft.verification?.uncertain ? "Gemini was unsure. Check against the original." : "Gemini checked")}</span>
+              : !photoError && previewingDraft && draft.verification?.photoExtraction ?
+                <span className="ocr-status">{draft.ingredients.length} ingredients &middot; {draft.instructions.length} steps</span>
               : !verification.enabled && <small>{verification.available ? "Gemini checks are off." : "Gemini checks are unavailable for this session."}</small>}
             {showPhotoCheck && checkButton}
             {photoRawText && (
               <div className="ocr-review-tools">
                 <label>
-                  Raw OCR text
+                  {draft.verification?.photoExtraction ? "Photo transcription" : "Raw OCR text"}
                   <textarea value={photoRawText} onChange={(event) => setPhotoRawText(event.target.value)} rows={7} />
                 </label>
                 <button className="icon-text-button" type="button" disabled={readingPhoto} onClick={onReparsePhotoRawText}>

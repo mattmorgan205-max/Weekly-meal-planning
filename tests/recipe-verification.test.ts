@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { draftFromOcrText, draftToRecipe, parseRecipeText } from "../lib/domain";
+import { completedTotalMinutes, draftFromOcrText, draftToRecipe, ingredientIncludedInShopping, parseRecipeText } from "../lib/domain";
+import { photoDraft, type PhotoInput } from "../lib/gemini-photo";
+import sharp from "sharp";
 import { acknowledgeReviewIssues, ingredientReviewFields, reviewRecipe } from "../lib/recipe-review";
 import { acceptSuggestion, applyVerification, parseFindings, verificationInput, type Finding } from "../lib/recipe-verification";
 import { flash, lite, parseInput, verificationCost, verifyWithGemini, type Ledger } from "../lib/gemini-verifier";
@@ -26,6 +28,7 @@ test("online OCR supplies Gemini with the preview and source, never the original
   const image = "data:image/jpeg;base64,/9j/2Q==";
   const photo = { ...draftFromOcrText(text, "private.HEIC"), source: "private.HEIC", photoDataUrl: image };
   const check = parseInput(verificationInput(photo));
+  assert(!("mode" in check));
   assert.equal(check.image, image);
   assert.equal(check.source, text);
   assert.equal(check.recipe.ingredients.length, 2);
@@ -154,6 +157,101 @@ test("never clobber edits, aliases, product descriptors or a different draft", (
 
 const reservation = "00000000-0000-0000-0000-000000000001";
 const ledger: Ledger = { reserve: async () => reservation, settle: async () => {} };
+const photoInput: PhotoInput = { mode: "photo", crop: "whole", image: "data:image/jpeg;base64,/9j/2Q==" };
+const recipePhoto = {
+  title: "Bean stew", servings: 4, prepMinutes: 10, cookMinutes: 20,
+  ingredients: [
+    { line: "1 tbsp olive or vegetable oil", name: "olive or vegetable oil" },
+    { line: "2 x 400g tins of beans", name: "beans", quantity: 2, unit: "can", packSize: 400, packUnit: "g" },
+    { line: "150ml boiling water", name: "water", quantity: 150, unit: "ml" },
+    { line: "Rice, to serve", name: "rice", role: "side" }
+  ],
+  instructions: ["Heat the oil.", "Add the beans and water."],
+  checks: [{ row: 2, field: "quantity", quote: "150ml boiling water", suggestion: "750" }]
+};
+test("structured photos preserve choices, side dishes, packs and field-specific review after a split row", () => {
+  const result = photoDraft(recipePhoto, photoInput, flash);
+  assert.equal(result.ingredients.length, 5);
+  const [olive, vegetable, beans, water, rice] = result.ingredients;
+  assert(olive.choiceGroup && olive.choiceGroup === vegetable.choiceGroup);
+  assert.deepEqual([beans.quantity, beans.unit, beans.packSize, beans.packUnit], [2, "can", 400, "g"]);
+  assert.equal(rice.role, "side");
+  assert.equal(ingredientIncludedInShopping(water), false);
+  assert.equal(water.quantity, 150);
+  assert.equal(completedTotalMinutes(result), 30);
+  assert.equal(result.verification?.photoExtraction, true);
+  assert.deepEqual(result.instructions, recipePhoto.instructions);
+  const check = reviewRecipe(result).find(issue => issue.proposal)!;
+  assert.equal(check.ingredientId, water.id);
+  assert.equal(check.proposal?.after, "750 ml");
+  assert.equal(acceptSuggestion(result, check.key).ingredients[3].quantity, 750);
+  assert(!reviewRecipe(acknowledgeReviewIssues(result, [check])).some(i => i.proposal));
+  const edited = { ...result, ingredients: result.ingredients.map(i => i.id === water.id ? { ...i, quantity: 300 } : i) };
+  assert.equal(acceptSuggestion(edited, check.key), edited);
+  assert(!reviewRecipe(edited).some(i => i.proposal));
+});
+
+test("invalid, redundant or conflicting photo alternatives leave one targeted manual check", () => {
+  for (const alternatives of [["750ml"], ["150"], ["750", "250"]]) {
+    const checks = alternatives.map(suggestion => ({ ...recipePhoto.checks[0], suggestion }));
+    const result = photoDraft({ ...recipePhoto, checks }, photoInput, flash);
+    const issues = reviewRecipe(result).filter(i => i.key.startsWith("ai:"));
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].ingredientId, result.ingredients[3].id);
+    assert.equal(issues[0].proposal, undefined);
+    assert.equal(result.ingredients[3].quantity, 150);
+  }
+});
+
+test("invalid photo data is rejected, partial crops and manual checks remain editable", () => {
+  assert.throws(() => parseInput({ ...photoInput, image: "https://private.invalid" }));
+  assert.throws(() => parseInput({ ...photoInput, crop: "unsupported" }));
+  assert.deepEqual(parseInput({ ...photoInput, secret: "ignored", recipe: {} }), photoInput);
+  for (const ingredients of [[], [{ name: "rice", line: "rice", quantity: -5 }], [{ line: "missing" }]]) {
+    assert.throws(() => photoDraft({ ...recipePhoto, ingredients, checks: [] }, photoInput, flash));
+  }
+  const partial = photoDraft({ ...recipePhoto, ingredients: [], checks: [
+    { row: -1, field: "method", suggestion: "", quote: "Heat the oil." }
+  ] }, { ...photoInput, crop: "method" }, flash);
+  assert(reviewRecipe(partial).some(i => !i.proposal && i.message.includes("Heat the oil.")));
+  assert.equal(partial.ingredients.length, 0);
+});
+
+test("direct photo reads use a single budgeted Flash request and report truncation without accepting partial JSON", async t => {
+  const image = await sharp({ create: { width: 2, height: 2, channels: 3, background: "white" } }).jpeg().toBuffer();
+  const photo = { ...photoInput, image: "data:image/jpeg;base64," + image.toString("base64") };
+  const events: string[] = [];
+  const budget: Ledger = {
+    reserve: async (_, model, cost) => {
+      events.push(model);
+      assert(cost > verificationCost(flash, 8192, 8192));
+      return reservation;
+    },
+    settle: async (_, cost) => { events.push(String(cost)); }
+  };
+  let reason = "STOP";
+  const fetch = t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert(url.includes(flash));
+    const body = JSON.parse(String(init.body));
+    assert.equal(body.generationConfig.maxOutputTokens, 8192);
+    assert(body.generationConfig.responseJsonSchema.properties.ingredients);
+    assert.equal(body.contents[0].parts[1].inlineData.mimeType, "image/jpeg");
+    assert(!body.contents[0].parts[0].text.includes("draft"));
+    events.push("call");
+    return Response.json({ usageMetadata: { promptTokenCount: 2720, totalTokenCount: 4768 },
+      candidates: [{ finishReason: reason, content: { parts: [{ text: JSON.stringify(recipePhoto) }] } }] });
+  });
+  const denied = await verifyWithGemini(photo, { ...budget, reserve: async () => "budget" }, "test");
+  assert.equal(denied.status, "budget");
+  assert.equal(fetch.mock.callCount(), 0);
+  const read = await verifyWithGemini(photo, budget, "test");
+  assert(read.status === "extracted" && read.draft.title === recipePhoto.title);
+  assert.deepEqual(events, [flash, "call", "23328"]);
+  reason = "MAX_TOKENS";
+  const incomplete = await verifyWithGemini(photo, budget, "test");
+  assert.deepEqual(incomplete, { status: "truncated" });
+  assert.deepEqual(events, [flash, "call", "23328", flash, "call", "23328"]);
+});
 test("a denial or unavailable ledger never contacts Google", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () => { throw Error("unexpected"); });
   for (const status of ["budget", "duplicate", "forbidden", "rate"]) {

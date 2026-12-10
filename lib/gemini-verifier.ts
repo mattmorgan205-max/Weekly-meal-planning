@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { groceryCategories, standardIngredientUnits } from "./domain";
 import { aiFields, parseFindings, type VerificationInput } from "./recipe-verification";
+import { photoDraft, photoInstructions, photoSchema, type PhotoInput } from "./gemini-photo";
 
 export const lite = "gemini-3.5-flash-lite";
 export const flash = "gemini-3.8-flash";
 type Model = typeof lite | typeof flash;
-const maxOutputTokens = 2048;
+const imagePattern = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
 
 // Micro-pounds, rounded up. Budget $1 as £1 plus 20% for tax/FX. Use Flash's higher
 // post-promotion price even during the discount. Never accept caller-supplied prices.
@@ -43,7 +44,13 @@ const schema = {
   }
 };
 
-export function parseInput(raw: unknown): VerificationInput {
+export function parseInput(raw: unknown): VerificationInput | PhotoInput {
+  if (raw && typeof raw === "object" && "mode" in raw && raw.mode === "photo") {
+    const { image, crop } = raw as PhotoInput;
+    if (typeof image !== "string" || !imagePattern.test(image) ||
+        !["whole", "ingredients", "method"].includes(crop)) throw Error("Invalid photo");
+    return { mode: "photo", image, crop };
+  }
   if (!raw || typeof raw !== "object" || !("source" in raw) || typeof raw.source !== "string" ||
       !("recipe" in raw) || !raw.recipe || typeof raw.recipe !== "object") throw Error("Invalid source");
   const { recipe, source, image } = raw as VerificationInput;
@@ -51,18 +58,23 @@ export function parseInput(raw: unknown): VerificationInput {
       recipe.ingredients.some(i => !i || typeof i.name !== "string" || (i.originalLine != null && typeof i.originalLine !== "string")) ||
       !Array.isArray(recipe.instructions) || !recipe.instructions.every(s => typeof s === "string") ||
       typeof recipe.title !== "string" || Buffer.byteLength(JSON.stringify({ source, recipe })) > 80000 ||
-      image !== undefined && (typeof image !== "string" || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(image))) {
+      image !== undefined && (typeof image !== "string" || !imagePattern.test(image))) {
     throw Error("Invalid recipe");
   }
   return { source, recipe, image };
 }
 
-type CheckResult = { status: "checked"; model: Model } & ReturnType<typeof parseFindings>
-  | { status: "duplicate" | "budget" | "rate" | "forbidden" | "unreadable" | "quota" | "configuration" | "blocked" };
+type Failure = { status: "duplicate" | "budget" | "rate" | "forbidden" | "unreadable" | "quota" | "configuration" | "blocked" | "truncated" | "timeout" };
+type CheckResult = { status: "checked"; model: Model } & ReturnType<typeof parseFindings> | Failure;
 
-export async function verifyWithGemini(input: VerificationInput, ledger: Ledger, key: string): Promise<CheckResult> {
-  const ingredients = input.recipe.ingredients.map((ingredient, row) => ({ ...ingredient, row }));
-  const text = JSON.stringify({ source: input.source, draft: { ...input.recipe, ingredients } });
+export async function verifyWithGemini(input: VerificationInput | PhotoInput, ledger: Ledger, key: string) {
+  const direct = "mode" in input;
+  const maxOutputTokens = input.image ? 8192 : 2048;
+  const promptText = direct ? photoInstructions : instructions;
+  const responseSchema = direct ? photoSchema : schema;
+  const text = direct ? "Transcribe this recipe. Crop: " + input.crop :
+    JSON.stringify({ source: input.source, draft: { ...input.recipe,
+      ingredients: input.recipe.ingredients.map((ingredient, row) => ({ ...ingredient, row })) } });
   const parts: ({ text: string } | { inlineData: { data: string; mimeType: string } })[] = [{ text }];
   if (input.image) {
     const bytes = Buffer.from(input.image.split(",")[1], "base64");
@@ -75,25 +87,33 @@ export async function verifyWithGemini(input: VerificationInput, ledger: Ledger,
   const fingerprint = createHash("sha256").update(text).update(input.image || "").digest("hex");
   // Reserve a conservative upper estimate before contacting Google: one token per
   // UTF-8 byte, schema/framing headroom, one bounded image and the full output cap.
-  const maxInput = Buffer.byteLength(text + instructions + JSON.stringify(schema)) + 2048 + (input.image ? 8192 : 0);
-  async function check(model: Model): Promise<CheckResult> {
+  const maxInput = Buffer.byteLength(text + promptText + JSON.stringify(responseSchema)) + 2048 + (input.image ? 8192 : 0);
+  async function generate<T>(model: Model, parse: (json: unknown) => T): Promise<T | Failure> {
     const reservation = await ledger.reserve(fingerprint, model, verificationCost(model, maxInput, maxOutputTokens));
     if (reservation === "duplicate" || reservation === "budget" || reservation === "rate" || reservation === "forbidden") return { status: reservation };
     if (!/^[0-9a-f-]{36}$/i.test(reservation)) throw Error("No reservation");
+    const signal = AbortSignal.timeout(input.image ? 45000 : 18000);
     const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", {
-      method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(18000),
+      method: "POST", redirect: "error", cache: "no-store", signal,
       headers: { "x-goog-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: instructions }] },
+        systemInstruction: { parts: [{ text: promptText }] },
         contents: [{ role: "user", parts }],
-        generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema, maxOutputTokens }
+        generationConfig: { responseMimeType: "application/json", responseJsonSchema: responseSchema, maxOutputTokens }
       })
+    }).catch(error => {
+      if (!signal.aborted) throw error;
+      return null;
     });
+    if (!response) { console.warn("Recipe check timeout", model); return { status: "timeout" }; }
     if (response.status === 429) return { status: "quota" };
     if ([400, 401, 403, 404].includes(response.status)) return { status: "configuration" };
     if (!response.ok) throw Error("Gemini HTTP " + response.status);
     const data = await response.json().catch(() => null);
-    if (!data) return { status: "unreadable" };
+    if (!data) {
+      console.warn("Recipe check missing response", model, signal.aborted ? "timeout" : "format");
+      return { status: signal.aborted ? "timeout" : "unreadable" };
+    }
     const { promptTokenCount: prompt, totalTokenCount: total } = data.usageMetadata ?? {};
     if (Number.isSafeInteger(prompt) && Number.isSafeInteger(total) && prompt > 0 && total > prompt) {
       // Total includes thinking. A failed settlement leaves the higher reservation in place.
@@ -103,25 +123,30 @@ export async function verifyWithGemini(input: VerificationInput, ledger: Ledger,
     if (data.promptFeedback?.blockReason || (candidate?.finishReason &&
         !["MAX_TOKENS", "STOP"].includes(candidate.finishReason))) return { status: "blocked" };
     if (candidate?.finishReason !== "STOP" || !Array.isArray(candidate.content?.parts)) {
-      console.warn("Recipe check incomplete", model);
-      return { status: "unreadable" };
+      const truncated = candidate?.finishReason === "MAX_TOKENS";
+      console.warn("Recipe check incomplete", model, truncated ? "MAX_TOKENS" : "missing content",
+        { outputTokens: Number.isSafeInteger(total - prompt) ? total - prompt : null, maxOutputTokens });
+      return { status: truncated ? "truncated" : "unreadable" };
     }
     const json = candidate.content.parts
       .filter((p: { thought?: boolean; text?: string }) => p && !p.thought && typeof p.text === "string")
       .map((p: { text: string }) => p.text).join("").trim();
     try {
       const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i.exec(json);
-      const result = parseFindings(JSON.parse(fenced?.[1] ?? json), input);
-      return { status: "checked", model, ...result };
+      return parse(JSON.parse(fenced?.[1] ?? json));
     } catch (error) {
       console.warn("Recipe check rejected", model, error instanceof SyntaxError ? "format" : "validation");
       return { status: "unreadable" };
     }
   }
 
-  if (input.image && (input.source.trim().length < 120 || input.recipe.ingredients.length < 2)) return check(flash);
+  if (direct) return generate(flash, json => ({ status: "extracted" as const, draft: photoDraft(json, input, flash) }));
+  const check = (model: Model): Promise<CheckResult> =>
+    generate(model, json => ({ status: "checked" as const, model, ...parseFindings(json, input) }));
+  // A manual check of an OCR draft is also a single photo request within the route's 60s limit.
+  if (input.image) return check(flash);
   const first = await check(lite);
-  if (first.status === "unreadable") return check(flash);
+  if (first.status === "unreadable" || first.status === "truncated") return check(flash);
   if (first.status !== "checked" || !(first.uncertain || first.findings.some(f => !f.certain && ["quantity", "unit", "name", "packSize"].includes(f.field)))) return first;
   try {
     const second = await check(flash);

@@ -6,6 +6,7 @@ type Field = typeof aiFields[number];
 export type Finding = { row: number; field: Field; quote: string; suggestion: string; certain: boolean };
 export type Verification = {
   model: string;
+  photoExtraction?: boolean;
   uncertain: boolean;
   changes: { ingredientId: string; field: "category" | "canonicalName"; before: string; after: string }[];
   notes: { key: string; ingredientId?: string; message: string; field: Field; original: string;
@@ -37,7 +38,7 @@ const keySuffix = { canonicalName: "matching", unit: "measure", packSize: "pack"
 const normal = (s: string) => s.normalize("NFKC").trim().toLowerCase()
   .replace(/[\u2018\u2019]/g, "'").replace(/[\u2010-\u2014]/g, "-").replace(/\s+/g, " ");
 
-function readFinding(item: unknown, input: VerificationInput, source: string): Finding | undefined {
+export function readFinding(item: unknown, input: VerificationInput, source = normal(input.source)): Finding | undefined {
   if (!item || typeof item !== "object") return;
   const { row, field, certain, suggestion, quote } = item as Finding;
   if (!Number.isInteger(row) || !aiFields.includes(field) || typeof certain !== "boolean" ||
@@ -104,16 +105,20 @@ export function openVerificationNotes(draft: ImportDraft) {
 }
 
 export function applyVerification(draft: ImportDraft, snapshot: ImportDraft, findings: Finding[], model: string,
-  uncertain = false): ImportDraft {
+  uncertain = false, photoExtraction = false): ImportDraft {
   if (draft.id !== snapshot.id || draft.verification) return draft;
   const verification: Verification = { model, uncertain, changes: [], notes: [] };
+  if (photoExtraction) verification.photoExtraction = true;
   for (const [index, finding] of findings.entries()) {
-    const { field, suggestion, quote } = finding;
+    const { field, quote } = finding;
     const original = snapshot.ingredients[finding.row];
     const row = draft.ingredients[finding.row];
     if (original && (row !== original || row.reviewed)) continue;
     const before = currentValue(draft, field, row);
-    if (before !== currentValue(snapshot, field, original) || (suggestion && normal(before) === normal(suggestion))) continue;
+    if (before !== currentValue(snapshot, field, original)) continue;
+    const unchanged = finding.suggestion && normal(before) === normal(finding.suggestion);
+    if (unchanged && !photoExtraction) continue;
+    const suggestion = unchanged ? "" : finding.suggestion;
     const suffix = field in keySuffix ? keySuffix[field as keyof typeof keySuffix] : field;
     verification.notes.push({ key: "ai:" + index + ":" + suffix, field, original: before, ingredientId: row?.id, quote, suggestion,
       message: labels[field] + (row ? " (" + row.name + ")" : "") + ": \"" + quote + "\"" + (suggestion ? " - check: " + suggestion : "") });

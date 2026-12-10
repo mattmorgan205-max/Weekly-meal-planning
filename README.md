@@ -38,7 +38,7 @@ Then open `http://localhost:3000`.
 3. In Vercel production environment variables set `GEMINI_API_KEY`, `SUPABASE_SECRET_KEY` (the same project's secret key, or reuse an existing `SUPABASE_SERVICE_ROLE_KEY`) and `RECIPE_AI_ENABLED=true`. Never use NEXT_PUBLIC_ for secrets. Redeploy. The optional `RECIPE_AI_MODEL` and `RECIPE_AI_FALLBACK_MODEL` default to `gemini-3.5-flash-lite` and `gemini-3.8-flash`. Unpriced model IDs disable checks.
 4. Sign in as an editor or owner. Under Add recipe, enable sending imports to Google. This preference is local to that account, household and browser. Import a new recipe. Gemini proposes changes without editing the draft. Apply a suggestion or keep the current value; Undo reverses the last decision until the next edit. Ambiguous checks remain manual. Set RECIPE_AI_ENABLED=false and redeploy to turn checks off for everyone.
 
-The verifier receives the source text, parsed recipe fields and, for photo imports, one resized image. Inbox links are checked when first opened for review, not when collected. No API calls for blank recipes, edits or restored drafts. Check failures leave local review available. A second model call needs a fresh reservation. The limit is 60 model calls per household per rolling day; duplicate calls for the same household, input and model are suppressed for five minutes.
+URL and pasted imports send the source text and parsed fields to Flash Lite for verification, escalating to Flash when needed. Inbox links are checked when first opened for review, not when collected. Photos use Flash directly (see Photo import). No automatic API calls for blank recipes, edits or restored drafts. Check failures leave local review available. Each model call needs a fresh reservation. The limit is 60 model calls per household per rolling day; duplicate calls for the same household, input and model are suppressed for five minutes.
 
 The shared GBP 5 application budget resets at midnight London time on the first of the month. It is not a guarantee about Google's invoice or other apps sharing the key. A database lock serializes reservations. Conservative estimates use GBP 1.20 per USD, the higher post-discount Flash rate, full output allowance and input headroom. A successful response settles using reported token counts including thinking; missing usage or communication failures keep the reservation. Recheck [rates](https://ai.google.dev/gemini-api/docs/pricing) before changing models. To inspect this month's budget use in SQL Editor:
 
@@ -99,9 +99,9 @@ Vercel is the recommended free host for this app because it runs Next.js and API
 ## Photo import
 
 - Choose, paste or drop a recipe photo. The browser prepares a JPEG preview locally, using a lazy-loaded HEIC/HEIF decoder when needed. Crop and rotate before sending.
-- Set `OCR_SPACE_API_KEY` on the server. Only after confirmation does Weekwise send the preview to OCR.Space for online text extraction.
-- With Gemini enabled, a successful scan also sends the preview and extracted recipe to Google for verification. The photo panel displays the result. Retry Gemini checks the current draft without repeating OCR or automatically changing edits.
-- Raw OCR text can be edited, re-parsed, or moved line-by-line into ingredients or method during review.
+- With Gemini enabled, confirm **Read photo with Gemini** to send just the resized preview and crop mode to Google. Flash returns a structured draft in one request (8,192 output tokens, 45 seconds). Weekwise applies local shopping rules and shows field-specific checks with Keep, Apply and Undo when a replacement is available.
+- Set `OCR_SPACE_API_KEY` on the server for fallback. If Gemini fails, **Try free online OCR** requests separate consent to send the preview to OCR.Space. When Gemini is off, OCR is the default. OCR never triggers a paid check automatically; **Check with Gemini** can explicitly verify the text, draft and preview together.
+- The photo transcription or raw OCR text can be edited, re-parsed, or moved line-by-line into ingredients or method during review. Re-parsing starts a new local draft.
 - No recipe is saved until the review screen is accepted.
 
 ## Private Asda Helper Extension
