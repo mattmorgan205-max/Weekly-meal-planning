@@ -120,6 +120,7 @@ export type CompletedShopReview = {
   endDate: string;
   completedAt: string;
   items: { id: string; name: string; displayQuantity: string; checked: boolean }[];
+  dashboardItemIds?: string[];
 };
 
 export type GuidedShop = {

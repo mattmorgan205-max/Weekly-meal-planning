@@ -23,7 +23,7 @@ function formatManualQuantity(ingredient: Ingredient) {
   return [quantity, ingredient.unit].filter(Boolean).join(" ");
 }
 
-export function createManualShoppingItemFromLine(line: string, shoppingRangeKey: string): ShoppingListItem | null {
+export function createManualShoppingItemFromLine(line: string, shoppingRangeKey?: string): ShoppingListItem | null {
   const cleanedLine = line.trim();
   if (!cleanedLine) return null;
 
@@ -32,7 +32,7 @@ export function createManualShoppingItemFromLine(line: string, shoppingRangeKey:
 
   return {
     id: createId("manual"),
-    shoppingRangeKey,
+    ...(shoppingRangeKey ? { shoppingRangeKey } : {}),
     name,
     canonicalName: canonicalizeIngredientName(name).canonicalName,
     displayQuantity: formatManualQuantity(parsed),

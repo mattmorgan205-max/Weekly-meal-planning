@@ -145,75 +145,72 @@ export function createShop(startDate: string, endDate: string, id = createId("sh
   return { id, startDate, endDate, step: 0, method: "checklist", supplyChecks: {}, basketChecks: {}, excludedRecipeIds: [] };
 }
 
-export const pendingKitchenRange = "next-kitchen-shop";
 export const isKitchenExtra = (id: string) => /^wall_[a-f0-9]{32}$/.test(id);
 
-// Keep the original dashboard requests separate from editable Weekwise shopping rows.
-// On older devices the wall request ID already identifies the original submission.
-export function assignPendingKitchenExtras(state: AppState): AppState {
-  const shop = state.guidedShop, range = shop && shopRangeKey(shop);
-  const rows = new Map(state.manualShoppingItems.filter(i => isKitchenExtra(i.id)).map(i => [i.id, i]));
+// Retain the household's original requests. A manual row carries edits made in Weekwise.
+export function reconcileKitchenShopping(state: AppState): AppState {
+  const rows = new Map(state.manualShoppingItems.filter(item => isKitchenExtra(item.id)).map(item => [item.id, item]));
   const requests = { ...state.kitchenShoppingRequests };
   let changed = false;
   for (const [id, row] of rows) {
-    if (requests[id]) continue;
-    const shopId = row.shoppingRangeKey === range ? shop?.id : row.kitchenAfterShopId;
-    requests[id] = { name: row.name, displayQuantity: row.displayQuantity, ...(shopId ? { shopId } : {}) };
-    changed = true;
-  }
-
-  if (shop?.completedAt && Object.values(shop.basketChecks).some(Boolean)
-      && [...rows].some(([id, row]) => row.shoppingRangeKey === range && !requests[id].bought)) {
-    for (const { buy } of resolveShop(requiredShopItems(state, shop), shop)) {
-      if (!buy?.checked) continue;
-      for (const part of matchParts(buy)) {
-        if (!requests[part.id] || requests[part.id].bought) continue;
-        requests[part.id] = { ...requests[part.id], shopId: shop.id, bought: true };
-        changed = true;
-      }
-    }
-  }
-
-  const replacements = new Map<string, ShoppingListItem>();
-  if (shop && range && !shop.completedAt) {
-    for (const [id, request] of Object.entries(requests)) {
-      if (request.bought || request.shopId === shop.id) continue;
-      const row = rows.get(id) ?? createManualShoppingItemFromLine([request.displayQuantity, request.name].filter(Boolean).join(" "), range);
-      if (!row) continue;
-      const { kitchenAfterShopId, ...item } = row;
-      replacements.set(id, { ...item, id, shoppingRangeKey: range, checked: false });
-      requests[id] = { ...request, shopId: shop.id };
+    if (!requests[id]) {
+      requests[id] = { name: row.name, displayQuantity: row.displayQuantity };
       changed = true;
     }
   }
-  if (!changed) return state;
-  const manualShoppingItems = replacements.size ? [
-    ...state.manualShoppingItems.map(row => replacements.get(row.id) ?? row),
-    ...[...replacements.values()].filter(row => !rows.has(row.id)),
-  ] : state.manualShoppingItems;
-  return { ...state, manualShoppingItems, kitchenShoppingRequests: requests };
+  const restored: ShoppingListItem[] = [];
+  for (const [id, request] of Object.entries(requests)) {
+    if (request.bought || rows.has(id)) continue;
+    const row = createManualShoppingItemFromLine([request.displayQuantity, request.name].filter(Boolean).join(" "));
+    if (row) restored.push({ ...row, id, name: request.name, displayQuantity: request.displayQuantity });
+  }
+  const current = changed || restored.length ? { ...state, kitchenShoppingRequests: requests,
+    manualShoppingItems: restored.length ? [...state.manualShoppingItems, ...restored] : state.manualShoppingItems } : state;
+  const shop = current.guidedShop;
+  if (shop?.completedAt && !current.completedShopReviews?.[shop.id]?.dashboardItemIds) {
+    // Older releases stored the finished basket by date. Snapshot its original membership
+    // before showing legacy queued items alongside the rest of the household extras.
+    return recordCompletedBasket(current, shop, shop.completedAt);
+  }
+  return current;
 }
 
-export function kitchenShoppingList(raw: AppState) {
-  const state = assignPendingKitchenExtras(raw), shop = state.guidedShop;
-  const assigned = new Set(shop && !shop.completedAt
-    ? state.manualShoppingItems.filter(i => i.shoppingRangeKey === shopRangeKey(shop)).map(i => i.id) : []);
-  return Object.entries(state.kitchenShoppingRequests ?? {}).flatMap(([id, request]) => request.bought ? [] : [{
-    id, name: request.name, quantity: request.displayQuantity, pending: !assigned.has(id),
-  }]);
+export function kitchenShoppingList(state: AppState) {
+  const current = reconcileKitchenShopping(state);
+  return Object.entries(current.kitchenShoppingRequests ?? {}).flatMap(([id, item]) =>
+    item.bought ? [] : [{ id, name: item.name, quantity: item.displayQuantity }]);
+}
+
+function recordCompletedBasket(state: AppState, shop: GuidedShop, completedAt: string): AppState {
+  const resolved = resolveShop(requiredShopItems(state, shop), shop);
+  const dashboardItemIds = resolved.flatMap(({ required }) => matchParts(required).map(part => part.id).filter(isKitchenExtra));
+  const bought = resolved.flatMap(({ buy }) => buy?.checked ? matchParts(buy).map(part => part.id).filter(isKitchenExtra) : []);
+  const requests = { ...state.kitchenShoppingRequests };
+  for (const id of bought) {
+    if (requests[id]) requests[id] = { ...requests[id], bought: true };
+  }
+  const items = resolved.flatMap(({ buy }) =>
+    buy ? [{ id: buy.id, name: buy.name, displayQuantity: buy.displayQuantity, checked: buy.checked }] : []);
+  const saved = state.completedShopReviews?.[shop.id];
+  const archived = { startDate: shop.startDate, endDate: shop.endDate, completedAt, dashboardItemIds,
+    items: saved?.completedAt === completedAt ? saved.items : items };
+  return { ...state, guidedShop: { ...shop, completedAt }, kitchenShoppingRequests: requests,
+    completedShopReviews: { ...state.completedShopReviews, [shop.id]: archived } };
+}
+
+export function completeGuidedShop(state: AppState, expectedShop: string, at = new Date().toISOString()): AppState {
+  const current = reconcileKitchenShopping(state), shop = current.guidedShop;
+  if (!shop || shop.id !== expectedShop || shop.completedAt || !shopIsFinalized(requiredShopItems(current, shop), shop)) return current;
+  return recordCompletedBasket(current, shop, at);
 }
 
 export function startNextShop(state: AppState, start: string, end: string): AppState {
-  const previous = assignPendingKitchenExtras(state);
+  const previous = reconcileKitchenShopping(state);
   const shop = previous.guidedShop;
-  if (!shop?.completedAt) return assignPendingKitchenExtras({ ...previous, guidedShop: createShop(start, end) });
-  const items = resolveShop(requiredShopItems(previous, shop), shop).flatMap(({ buy }) =>
-    buy ? [{ id: buy.id, name: buy.name, displayQuantity: buy.displayQuantity, checked: buy.checked }] : []);
-  const archived = { startDate: shop.startDate, endDate: shop.endDate, completedAt: shop.completedAt, items };
+  if (!shop?.completedAt) return { ...previous, guidedShop: createShop(start, end) };
   // Devices opening the same next shop share one basket and one inclusion record.
   const id = `shop_${shop.completedAt}_${start}_${end}`;
-  return assignPendingKitchenExtras({ ...previous, guidedShop: createShop(start, end, id),
-    completedShopReviews: { ...previous.completedShopReviews, [shop.id]: archived } });
+  return { ...previous, guidedShop: createShop(start, end, id) };
 }
 
 export function nextShopDates(shop: GuidedShop) {
@@ -224,20 +221,24 @@ export function nextShopDates(shop: GuidedShop) {
 // Project the normal next shop without saving or advancing the household on a read.
 export function nextKitchenReview(state: AppState): AppState | null {
   const shop = state.guidedShop;
-  if (!shop?.completedAt || !kitchenShoppingList(state).some(item => item.pending)) return null;
+  if (!shop?.completedAt || !kitchenShoppingList(state).length) return null;
   const { start, end } = nextShopDates(shop);
   const next = migrateGuidedState(startNextShop(state, start, end), start, end);
   return { ...next, guidedShop: { ...next.guidedShop!, step: 4 } };
 }
 
-function shoppingItemsForMeals(state: AppState, shop: GuidedShop, meals: PlannedMeal[]) {
+function shoppingItemsForMeals(state: AppState, shop: GuidedShop, meals: PlannedMeal[], outstandingExtras = false) {
   const range = shopRangeKey(shop);
   const hidden = Object.fromEntries(Object.entries(state.hiddenShoppingItems).filter(([key]) => key.startsWith(`${range}__`)).map(([key, value]) => [key.slice(range.length + 2), value]));
   return generateShoppingList(state.recipes, meals,
     { ...state.settings, includeStaples: true }, {}, hidden,
     state.manualShoppingItems.filter(item => {
+      if (!isKitchenExtra(item.id)) return item.shoppingRangeKey === range;
       const request = state.kitchenShoppingRequests?.[item.id];
-      return item.shoppingRangeKey === range && !(request?.bought && request.shopId !== shop.id);
+      if (outstandingExtras || !shop.completedAt) return !request?.bought;
+      const archivedIds = state.completedShopReviews?.[shop.id]?.dashboardItemIds;
+      if (archivedIds) return archivedIds.includes(item.id);
+      return item.shoppingRangeKey === range && (!request?.bought || request.shopId === shop.id);
     }).map(item => ({ ...item, checked: false })));
 }
 
@@ -250,7 +251,7 @@ export function requiredShopItems(state: AppState, shop: GuidedShop) {
 
 // This is a projection, not a second shopping list: only snack contributions and manual extras.
 export function addedShopExtras(state: AppState, shop: GuidedShop) {
-  return shoppingItemsForMeals(state, shop, snackShoppingMeals(shop));
+  return shoppingItemsForMeals(reconcileKitchenShopping(state), shop, snackShoppingMeals(shop), true);
 }
 
 export function requirementSignature(item: ShoppingListItem) {
@@ -322,13 +323,14 @@ function reconcileShopEdit(next: AppState, shop: GuidedShop, range: string, befo
 }
 
 export function migrateGuidedState(state: AppState, startDate: string, endDate: string): AppState {
+  state = reconcileKitchenShopping(state);
   const diners = normalizeDinerColors(state.settings.diners ?? defaultDiners(state.settings.defaultPeople));
   const attendance = { ...state.dinnerAttendance };
   for (const date of shopDates(state.guidedShop?.startDate ?? startDate, state.guidedShop?.endDate ?? endDate)) attendance[date] ??= defaultAttendance(diners);
   if (state.guidedShop) return { ...state, dinnerAttendance: attendance, settings: { ...state.settings, diners } };
   const shop = createShop(startDate, endDate, `${startDate}__${endDate}`);
   shop.method = "asda";
-  state = assignPendingKitchenExtras({ ...state, guidedShop: shop });
+  state = { ...state, guidedShop: shop };
   const items = requiredShopItems(state, shop);
   for (const item of items) {
     const added = state.asdaShoppingStatus[`asda__${shopRangeKey(shop)}__${item.id}`] === "added";
@@ -346,7 +348,7 @@ export function changeShopDates(state: AppState, startDate: string, endDate: str
   for (const [key, value] of Object.entries(statuses)) if (key.startsWith(`asda__${previous}__`)) statuses[key.replace(`asda__${previous}__`, `asda__${next}__`)] = value;
   for (const [key, value] of Object.entries(hidden)) if (key.startsWith(`${previous}__`)) hidden[key.replace(`${previous}__`, `${next}__`)] = value;
   return migrateGuidedState({ ...state, guidedShop: { ...state.guidedShop, startDate, endDate }, asdaShoppingStatus: statuses, hiddenShoppingItems: hidden,
-    manualShoppingItems: state.manualShoppingItems.map(item => item.shoppingRangeKey === previous ? { ...item, shoppingRangeKey: next } : item) }, startDate, endDate);
+    manualShoppingItems: state.manualShoppingItems.map(item => !isKitchenExtra(item.id) && item.shoppingRangeKey === previous ? { ...item, shoppingRangeKey: next } : item) }, startDate, endDate);
 }
 
 export type SupplyResult = { required: ShoppingListItem; buy: ShoppingListItem | null; check?: SupplyCheck; reviewReason?: string };
@@ -398,7 +400,7 @@ export function setBasketItem(state: AppState, id: string, checked: boolean, exp
 
 // Review and tracking use the same resolved buy list, including manual parts of matched rows.
 export function finalizeGuidedList(state: AppState, profileKey: string, at = new Date().toISOString()): AppState {
-  const current = assignPendingKitchenExtras(state);
+  const current = reconcileKitchenShopping(state);
   const shop = current.guidedShop;
   if (!shop) return current;
   const items = requiredShopItems(current, shop);

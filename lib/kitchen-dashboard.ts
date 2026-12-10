@@ -1,5 +1,5 @@
 import { addDays, formatDateKey, type AppState, type PlannedMeal } from "./domain";
-import { assignPendingKitchenExtras, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, pendingKitchenRange, shopDates } from "./guided-shop";
+import { reconcileKitchenShopping, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, shopDates } from "./guided-shop";
 import { placeGuidedMeal } from "./guided-planning";
 import { createManualShoppingItemFromLine } from "./shopping-extras";
 
@@ -75,16 +75,9 @@ export function applyKitchenAction(state: AppState, action: KitchenAction): AppS
   if (action.type === "extra") {
     const id = "wall_" + action.requestId;
     if (state.kitchenShoppingRequests?.[id] || state.manualShoppingItems.some((i) => i.id === id)) return state;
-    const range = shop && !shop.completedAt ? shop.startDate + "__" + shop.endDate : pendingKitchenRange;
-    const item = createManualShoppingItemFromLine(action.line, range);
+    const item = createManualShoppingItemFromLine(action.line);
     if (!item) throw new Error("Enter a shopping item.");
-    return assignPendingKitchenExtras({
-      ...state,
-      manualShoppingItems: [
-        ...state.manualShoppingItems,
-        { ...item, id, ...(shop?.completedAt ? { kitchenAfterShopId: shop.id } : {}) },
-      ],
-    });
+    return reconcileKitchenShopping({ ...state, manualShoppingItems: [...state.manualShoppingItems, { ...item, id }] });
   }
   if (!shop) throw new Error("Start a weekly shop in Weekwise first.");
   const dates = shopDates(shop.startDate, shop.endDate);

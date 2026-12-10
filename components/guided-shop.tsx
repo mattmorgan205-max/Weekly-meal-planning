@@ -3,7 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, Copy, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { addDays, createId, formatDateKey, groceryCategories, type AppState, type GuidedShop, type HouseholdDiner, type MealSlot, type PlannedMeal, type RecipeReaction, type ShoppingListItem, type SupplyCheck } from "@/lib/domain";
-import { changeDiners as updateDiners, startNextShop, nextShopDates, nextKitchenReview, kitchenShoppingList, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
+import { changeDiners as updateDiners, startNextShop, nextShopDates, nextKitchenReview, isKitchenExtra, kitchenShoppingList, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
 import { ShopCalendar } from "./shop-calendar";
 import { GuidedMealWorkspace } from "./guided-meal-workspace";
 import { GuidedMealCalendar } from "./guided-meal-calendar";
@@ -61,7 +61,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
   const [pendingDates, setPendingDates] = useState(false);
   const step = Math.min(4, Math.max(0, shop.step));
   const finalised = shopIsFinalized(requiredShopItems(state, shop), shop);
-  const following = step === 4 && shop.completedAt && kitchenShoppingList(state).some(item => item.pending) ? nextShopDates(shop) : null;
+  const following = step === 4 && shop.completedAt && kitchenShoppingList(state).length > 0 ? nextShopDates(shop) : null;
   const setStep = (value: number) => updateState(current => ({ ...current, guidedShop: { ...current.guidedShop!, step: value } }));
   function changeDiners(next: HouseholdDiner[]) {
     updateState(current => updateDiners(current, next));
@@ -76,7 +76,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
       disabled={pendingDates && index !== 0} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>
     {step > 1 && <h2 tabIndex={-1}>{guidedSteps[step]}</h2>}
     {step === 0 && <div className="guided-dates-workspace">
-      <ShopCalendar key={`${shop.startDate}:${shop.endDate}`} shop={shop} plannedMeals={state.plannedMeals} extrasCount={state.manualShoppingItems.filter(item => item.shoppingRangeKey === `${shop.startDate}__${shop.endDate}`).length} onApply={onDates} onPending={setPendingDates} />
+      <ShopCalendar key={`${shop.startDate}:${shop.endDate}`} shop={shop} plannedMeals={state.plannedMeals} extrasCount={state.manualShoppingItems.filter(item => !isKitchenExtra(item.id) && item.shoppingRangeKey === `${shop.startDate}__${shop.endDate}`).length} onApply={onDates} onPending={setPendingDates} />
       {!pendingDates && dates.length > 0 && <DinerCalendar key={shop.startDate + ":" + shop.endDate} state={state} updateState={updateState}><HouseholdDinersEditor diners={diners} onChange={changeDiners} /></DinerCalendar>}
     </div>}
     {step === 1 && <GuidedMealWorkspace key={`${shop.id}:${shop.startDate}:${shop.endDate}`} state={state} updateState={updateState} preferenceScores={preferenceScores} reactions={reactions} onOpenRecipe={onOpenRecipe}>
