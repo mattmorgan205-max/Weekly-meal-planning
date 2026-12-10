@@ -14,12 +14,13 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
         const date = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
         const recipe = {
           id: "curry", title: "Chickpea curry", servings: 4, mealTypes: ["dinner"], tags: [],
-          createdAt: date, updatedAt: date, instructions: ["Soften the onion.", "Stir in the chickpeas and simmer."],
-          ingredients: [{ id: "beans", name: "chickpeas", quantity: 2, unit: "can", packSize: 400, packUnit: "g", category: "Pantry" },
+          createdAt: date, updatedAt: date, instructions: ["Soften the onion.", "Stir in the chickpeas and simmer.", "Serve with rice."],
+          ingredients: [{ id: "beans", name: "chickpeas", quantity: 2, unit: "can", packSize: 400, packUnit: "g", category: "Pantry",
+            originalLine: "2 x 400g tins of chickpeas", note: "2 x 400g tins of chickpeas" },
             { id: "naan", name: "naan", quantity: 2, unit: "item", role: "side", category: "Bakery" }]
         };
         const meal = { id: "dinner", date, slot: "dinner", recipeId: recipe.id, peopleCount: 2, portionSource: "manual",
-          extraSideIngredients: [{ id: "rice", name: "rice", quantity: 80, unit: "g", category: "Pantry" }] };
+          extraSideIngredients: [{ id: "rice", name: "rice", quantity: 80, unit: "g", category: "Pantry", note: "Rinse before cooking" }] };
         localStorage.setItem("weekwise-meal-planner-v1", JSON.stringify({ recipes: [recipe], plannedMeals: [meal] }));
         sessionStorage.setItem("weekwise.activeView", "planner");
         const mock = window.locks = { requests: 0, releases: 0, deny: false, last: null };
@@ -39,13 +40,29 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       await trigger.click();
       const dialog = page.getByRole("dialog", { name: "Chickpea curry" });
       const wake = dialog.getByRole("switch", { name: "Keep screen awake" });
-      const ingredient = dialog.getByRole("checkbox", { name: /1 can \(400 g each\) chickpeas/ });
+      const cook = dialog.getByRole("button", { name: "Cook", exact: true });
       await dialog.getByText("2 planned portions", { exact: true }).waitFor();
-      assert.equal(await dialog.getByText("naan", { exact: true }).count(), 0);
-      await dialog.getByRole("checkbox", { name: /80 g rice/ }).waitFor();
-      await ingredient.check();
+      await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+      assert.equal(await wake.count(), 0);
+      await cook.click();
+      const ingredients = dialog.getByRole("region", { name: "Ingredients" });
+      assert.equal(await ingredients.getByRole("checkbox").count(), 0);
+      assert.deepEqual(await ingredients.getByRole("listitem").allTextContents(), [
+        "1 can (400 g each) chickpeas", "80 g rice · side · Rinse before cooking"
+      ]);
+      const steps = dialog.getByRole("region", { name: "Method" }).getByRole("listitem");
+      async function currentStep(index) {
+        const text = ["Soften the onion.", "Stir in the chickpeas and simmer.", "Serve with rice."];
+        await dialog.getByText("Step " + (index + 1) + " of 3").waitFor();
+        assert.deepEqual(await steps.allTextContents(), text);
+        for (let n = 0; n < text.length; n++) {
+          assert(await steps.nth(n).isVisible());
+          assert.equal(await steps.nth(n).getAttribute("aria-current"), n === index ? "step" : null);
+        }
+      }
+      await currentStep(0);
       await dialog.getByRole("button", { name: "Next step" }).click();
-      await dialog.getByText("Step 2 of 2").waitFor();
+      await currentStep(1);
       assert.equal(await page.evaluate(() => window.locks.requests), 0);
       if (width === 320) {
         assert(await wake.isDisabled());
@@ -80,20 +97,22 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
       await dialog.getByRole("button", { name: "Recipe details" }).click();
       await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
       if (width !== 320) await page.waitForFunction(() => window.locks.last.released);
-      await dialog.getByRole("button", { name: "Cook", exact: true }).click();
-      assert(await ingredient.isChecked());
-      await dialog.getByText("Step 2 of 2").waitFor();
-      await dialog.getByRole("button", { name: "Previous" }).click();
-      await dialog.getByText("Step 1 of 2").waitFor();
+      await cook.click();
+      await currentStep(1);
+      await dialog.getByRole("button", { name: "Previous step" }).click();
+      await currentStep(0);
       if (width !== 320) await wake.check();
       await dialog.getByRole("button", { name: "Next step" }).click();
+      await dialog.getByRole("button", { name: "Next step" }).click();
+      await currentStep(2);
       await dialog.getByRole("button", { name: "Finish cooking" }).click();
       await dialog.waitFor({ state: "detached" });
       if (width !== 320) await page.waitForFunction(() => window.locks.last.released);
       assert(await trigger.evaluate(el => el === document.activeElement));
       await trigger.click();
-      assert(!await ingredient.isChecked());
-      await dialog.getByText("Step 1 of 2").waitFor();
+      await dialog.getByRole("heading", { name: "Your rating" }).waitFor();
+      await cook.click();
+      await currentStep(0);
       if (width !== 320) await wake.check();
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });

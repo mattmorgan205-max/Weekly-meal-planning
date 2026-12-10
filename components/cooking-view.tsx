@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, ExternalLink, ListChecks, Monitor } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Check, ExternalLink, List, Monitor } from "lucide-react";
 import { cookingQuantity, type Ingredient, type PlannedRecipePortions, type Recipe } from "@/lib/domain";
 
 function KeepScreenAwake() {
@@ -73,9 +73,13 @@ export function CookingView({ active, recipe, ingredients, portions, sourceUrl, 
 }) {
   const steps = recipe.instructions.map(s => s.trim()).filter(s => s && !/^(?:add cooking instructions\.?|review the photo.*)$/i.test(s));
   const [step, setStep] = useState(0);
-  const [checked, setChecked] = useState<Set<string>>(() => new Set());
+  const methodList = useRef<HTMLOListElement>(null);
   if (!active) return null;
   const index = Math.min(step, Math.max(0, steps.length - 1));
+  function selectStep(next: number) {
+    setStep(next);
+    methodList.current?.children[next]?.scrollIntoView({ block: "nearest" });
+  }
   return <div className="cooking-view">
     <div className="cook-summary">
       <p><strong>{portions ? `${cookingQuantity(portions.peopleCount)} planned portion${portions.peopleCount === 1 ? "" : "s"}` : `Serves ${recipe.servings}`}</strong>
@@ -85,35 +89,43 @@ export function CookingView({ active, recipe, ingredients, portions, sourceUrl, 
     <div className="cook-columns">
       <section className="cook-method" aria-label="Method">
         {steps.length ? <>
-          <div aria-live="polite" aria-atomic="true">
-            <h3 className="eyebrow">Step {index + 1} of {steps.length}</h3>
-            <p className="cook-step">{steps[index]}</p>
-          </div>
+          <h3>Method</h3>
           {portions && portions.peopleCount !== recipe.servings && <small>Method as written for {recipe.servings} portions.</small>}
           <div className="cook-controls">
-            <button className="text-button" type="button" disabled={!index} onClick={() => setStep(index - 1)}>
-              <ArrowLeft size={18} />Previous</button>
+            <button className="icon-button" type="button" title="Previous step" aria-label="Previous step" disabled={!index} onClick={() => selectStep(index - 1)}>
+              <ArrowLeft size={18} /></button>
+            <span className="eyebrow" role="status">Step {index + 1} of {steps.length}</span>
             {index + 1 < steps.length ?
-              <button className="primary-button" type="button" onClick={() => setStep(index + 1)}>Next step <ArrowRight size={18} /></button>
-              : <button className="primary-button" type="button" onClick={onFinish}><Check size={18} />Finish cooking</button>}
+              <button className="primary-button" type="button" onClick={() => selectStep(index + 1)}>Next step <ArrowRight size={16} /></button>
+              : <button className="primary-button" type="button" aria-label="Finish cooking" onClick={onFinish}><Check size={16} />Finish</button>}
           </div>
+          <ol className="cook-steps" ref={methodList}>{steps.map((instruction, n) =>
+            <li key={n} aria-current={n === index ? "step" : undefined}>{instruction}</li>
+          )}</ol>
         </> : <><h3>Method</h3><p>No method saved for this recipe.</p></>}
         {sourceUrl && <a className="cook-source" href={sourceUrl} target="_blank" rel="noreferrer">Original recipe <ExternalLink size={15} /></a>}
         {recipe.notes && <details><summary>Recipe notes</summary><p className="cook-notes">{recipe.notes}</p></details>}
       </section>
       <section className="cook-ingredients" aria-label="Ingredients">
-        <h3><ListChecks size={19} aria-hidden="true" />Ingredients</h3>
-        {ingredients.length ? <ul>{ingredients.map(i => <li key={i.id}><label>
-          <input type="checkbox" checked={checked.has(i.id)} onChange={() => setChecked(prev => {
-            const next = new Set(prev); if (next.has(i.id)) next.delete(i.id); else next.add(i.id); return next;
-          })} />
-          <span><strong>{[i.quantity !== undefined && cookingQuantity(i.quantity), i.unit,
-            i.packSize && i.packUnit && `(${i.packSize} ${i.packUnit} each)`].filter(Boolean).join(" ")}</strong> {i.name}
-            {i.role === "side" && <small> · side</small>}{i.note && <small> · {i.note}</small>}
-          </span>
-        </label></li>)}</ul> : <p>{portions?.peopleCount === 0 ? (portions.notes === "Leftovers" ?
+        <h3><List size={19} aria-hidden="true" />Ingredients</h3>
+        {ingredients.length ? <ul>{ingredients.map(i => {
+          const amount = [i.quantity !== undefined && cookingQuantity(i.quantity), i.unit,
+            i.packSize && i.packUnit && `(${i.packSize} ${i.packUnit} each)`].filter(Boolean).join(" ");
+          const note = separateNote(i, amount);
+          return <li key={i.id}><strong>{amount}</strong> {i.name}
+            {i.role === "side" && <small> · side</small>}{note && <small> · {note}</small>}
+          </li>;
+        })}</ul> : <p>{portions?.peopleCount === 0 ? (portions.notes === "Leftovers" ?
           "Leftovers: no extra ingredients to cook." : "No portions planned for this meal.") : "No ingredients listed."}</p>}
       </section>
     </div>
   </div>;
+}
+
+function separateNote(ingredient: Ingredient, amount: string) {
+  const comparable = (s = "") => s.trim().toLowerCase().replace(/\s+/g, " ");
+  const note = comparable(ingredient.note);
+  // Imported cookbook notes often copy the unscaled source line verbatim.
+  if (!note || [ingredient.originalLine, ingredient.name, amount + " " + ingredient.name].some(s => comparable(s) === note)) return;
+  return ingredient.note?.trim();
 }

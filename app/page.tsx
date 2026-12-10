@@ -3370,6 +3370,7 @@ export default function Home() {
           <RecipeDetailModal
             key={selectedRecipe.id}
             recipe={selectedRecipe}
+            initiallyCooking={activeView === "guided" && !!recipeView?.portions}
             portions={recipeView?.portions}
             imageUrl={recipeImageUrls[selectedRecipe.id] ?? selectedRecipe.mealImageUrl}
             reaction={recipeReactions[selectedRecipe.id]}
@@ -5051,6 +5052,7 @@ function RecipePickerButton({
 
 function RecipeDetailModal({
   recipe,
+  initiallyCooking,
   portions,
   imageUrl,
   reaction,
@@ -5060,6 +5062,7 @@ function RecipeDetailModal({
   onEditRecipe
 }: {
   recipe: Recipe;
+  initiallyCooking: boolean;
   imageUrl?: string;
   reaction?: RecipeReaction;
   popularity?: RecipePopularitySummary;
@@ -5070,7 +5073,7 @@ function RecipeDetailModal({
 }) {
   const totalMinutes = totalRecipeMinutes(recipe);
   const ingredients = portions ? plannedRecipeIngredients(recipe, portions) : recipe.ingredients;
-  const [cooking, setCooking] = useState(Boolean(portions));
+  const [cooking, setCooking] = useState(initiallyCooking);
   const sourceLabel = recipe.source && !isHttpUrl(recipe.source) ? recipe.source : undefined;
   const sourceUrl = recipe.sourceUrl ?? (recipe.source && isHttpUrl(recipe.source) ? recipe.source : undefined);
   const dialogRef = useRef<HTMLDialogElement>(null);
