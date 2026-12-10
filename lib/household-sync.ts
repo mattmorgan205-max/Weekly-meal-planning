@@ -67,6 +67,7 @@ export class HouseholdSync {
   conflict: SyncConflict | null = null;
   private running: Promise<boolean> | null = null;
   constructor(private options: {
+    prepare?: (merged: Json) => Json;
     read: () => Promise<Snapshot>;
     write: (version: number, state: Json) => Promise<Snapshot>;
     getLocal: () => Json;
@@ -117,7 +118,9 @@ export class HouseholdSync {
           return false;
         }
         this.conflict = null;
-        const proposed = merged.state!;
+        // An item can be queued on the wall just as a different device opens
+        // the next shop. Apply household rules to the combined state atomically.
+        const proposed = this.options.prepare ? this.options.prepare(merged.state!) : merged.state!;
         const result = same(proposed, remote.state) ? { ...remote, applied: true } : await this.options.write(remote.version, proposed);
         if (!this.active) return false;
         if (!result.applied) continue;

@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, Check, Copy, Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { addDays, createId, formatDateKey, groceryCategories, type AppState, type GuidedShop, type HouseholdDiner, type MealSlot, type PlannedMeal, type RecipeReaction, type ShoppingListItem, type SupplyCheck } from "@/lib/domain";
-import { changeDiners as updateDiners, createShop, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
+import { changeDiners as updateDiners, startNextShop, guidedSteps, requiredShopItems, requirementSignature, resolveShop, shopDates, shopIsFinalized, supplyRequirement, type SupplyResult } from "@/lib/guided-shop";
 import { ShopCalendar } from "./shop-calendar";
 import { GuidedMealWorkspace } from "./guided-meal-workspace";
 import { GuidedMealCalendar } from "./guided-meal-calendar";
@@ -69,7 +69,7 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
     <div className="guided-shop-heading"><div><strong>{dateLabel(shop.startDate)} to {dateLabel(shop.endDate)}</strong><span className="muted">{shop.completedAt && finalised ? "Shopping complete" : finalised ? "List prepared" : shop.finalizedAt ? "List needs updating" : "Shop in progress"}</span></div>
       <button className="text-button" type="button" onClick={() => setNewShop(true)}><Plus size={16} />New shop</button></div>
     {newShop && <div className="shop-notice"><strong>Start the next shop?</strong><p>This shop's inclusion history is kept. The next shop starts with fresh supply and basket checks.</p><div className="button-row">
-      <button className="primary-button" type="button" onClick={() => { const start = formatDateKey(addDays(new Date(`${shop.endDate}T12:00:00`), 1)); updateState(current => ({ ...current, guidedShop: createShop(start, formatDateKey(addDays(new Date(`${start}T12:00:00`), 6))) })); setNewShop(false); }}>Start next shop</button>
+      <button className="primary-button" type="button" onClick={() => { const start = formatDateKey(addDays(new Date(`${shop.endDate}T12:00:00`), 1)); updateState(current => startNextShop(current, start, formatDateKey(addDays(new Date(`${start}T12:00:00`), 6)))); setNewShop(false); }}>Start next shop</button>
       <button className="text-button" type="button" onClick={() => setNewShop(false)}>Cancel</button></div></div>}
     <nav className="guided-steps" aria-label="Guided shop steps">{guidedSteps.map((label, index) => <button type="button" key={label} className={step === index ? "active" : ""} aria-current={step === index ? "step" : undefined}
       disabled={pendingDates && index !== 0} onClick={() => setStep(index)}><span>{index + 1}</span>{label}</button>)}</nav>

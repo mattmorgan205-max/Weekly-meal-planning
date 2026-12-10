@@ -151,6 +151,7 @@ export type ShoppingIngredientSource = ShoppingCorrection & {
 export type ShoppingListItem = {
   id: string;
   shoppingRangeKey?: string;
+  kitchenAfterShopId?: string;
   mergeKey?: string;
   splitGroupKey?: string;
   name: string;

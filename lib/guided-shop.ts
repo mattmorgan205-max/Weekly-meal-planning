@@ -144,6 +144,24 @@ export function createShop(startDate: string, endDate: string, id = createId("sh
   return { id, startDate, endDate, step: 0, method: "checklist", supplyChecks: {}, basketChecks: {}, excludedRecipeIds: [] };
 }
 
+// A wall-screen extra can arrive between two shops. Assign it once when the
+// household opens its next shop, including the first shop in a legacy snapshot.
+export const pendingKitchenRange = "next-kitchen-shop";
+export function assignPendingKitchenExtras(state: AppState): AppState {
+  const shop = state.guidedShop;
+  if (!shop || shop.completedAt) return state;
+  const ready = (item: ShoppingListItem) => item.shoppingRangeKey === pendingKitchenRange && item.kitchenAfterShopId !== shop.id;
+  if (!state.manualShoppingItems?.some(ready)) return state;
+  return { ...state, manualShoppingItems: state.manualShoppingItems.map(item => {
+    if (!ready(item)) return item;
+    const { kitchenAfterShopId, ...extra } = item;
+    return { ...extra, shoppingRangeKey: shopRangeKey(shop) };
+  }) };
+}
+export function startNextShop(state: AppState, start: string, end: string): AppState {
+  return assignPendingKitchenExtras({ ...state, guidedShop: createShop(start, end) });
+}
+
 function shoppingItemsForMeals(state: AppState, shop: GuidedShop, meals: PlannedMeal[]) {
   const range = shopRangeKey(shop);
   const hidden = Object.fromEntries(Object.entries(state.hiddenShoppingItems).filter(([key]) => key.startsWith(`${range}__`)).map(([key, value]) => [key.slice(range.length + 2), value]));
@@ -239,6 +257,7 @@ export function migrateGuidedState(state: AppState, startDate: string, endDate: 
   if (state.guidedShop) return { ...state, dinnerAttendance: attendance, settings: { ...state.settings, diners } };
   const shop = createShop(startDate, endDate, `${startDate}__${endDate}`);
   shop.method = "asda";
+  state = assignPendingKitchenExtras({ ...state, guidedShop: shop });
   const items = requiredShopItems(state, shop);
   for (const item of items) {
     const added = state.asdaShoppingStatus[`asda__${shopRangeKey(shop)}__${item.id}`] === "added";

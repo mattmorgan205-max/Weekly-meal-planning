@@ -145,7 +145,7 @@ import { assignSnackGroup, defaultSnackGroups, snackColumn } from "@/lib/snacks"
 import { BatchRecipeGroups } from "@/components/batch-recipe-groups";
 import { BatchExtras } from "@/components/batch-extras";
 import { createManualShoppingItemFromLine, oldestShoppingAddFirst } from "@/lib/shopping-extras";
-import { addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
+import { assignPendingKitchenExtras, addedShopExtras, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, shopSignature, shopIsFinalized } from "@/lib/guided-shop";
 import type { DinnerAttendance, GuidedShop, SupplyCheck } from "@/lib/domain";
 import { ingredientIncludedInShopping } from "@/lib/domain";
 import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, applyReviewSuggestion, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
@@ -1046,6 +1046,7 @@ function syncStatusCopy(status: SyncStatus) {
 export default function Home() {
   const [state, setState] = useState<AppState>(() => seedState());
   const [hasHydratedLocalState, setHasHydratedLocalState] = useState(false);
+  const [kitchenPreview, setKitchenPreview] = useState<"off" | "loading" | "ready" | "error">("off");
   const [activeView, setActiveView] = useState<View>("planner");
   const [incomingLinks, setIncomingLinks] = useState<ReturnType<typeof captureFromLocation>>(null);
   const [deviceInbox, setDeviceInbox] = useState<RecipeInbox>({});
@@ -1436,6 +1437,37 @@ export default function Home() {
   useEffect(() => {
     if (!hasHydratedLocalState) return;
     const client = getSupabaseClient();
+    if (!client && process.env.NODE_ENV === "development" && location.origin === "http://127.0.0.1:3018" && new URLSearchParams(location.search).has("kitchen-demo")) {
+      setKitchenPreview("loading");
+      const request = async (version?: number, state?: unknown): Promise<Snapshot> => {
+        const result = await fetch("/api/kitchen-demo?snapshot=1", version === undefined
+          ? {cache: "no-store"} : {method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ version, state })});
+        if (!result.ok) throw new Error("The local kitchen preview is unavailable.");
+        return result.json() as Promise<Snapshot>;
+      };
+      const session = new HouseholdSync({
+        prepare: merged => assignPendingKitchenExtras(merged as AppState) as typeof merged,
+        read: () => request(),
+        write: (version, value) => request(version, value),
+        getLocal: () => jsonState(stateRef.current),
+        setLocal: value => {
+          if (!session.active) return;
+          const next = value as AppState;
+          if (!same(jsonState(stateRef.current), value)) { stateRef.current = next; setState(next); }
+        },
+        persist: () => {}, // This disposable household lives in the local preview server.
+        report: (status, message) => {
+          setSyncStatus(status === "conflict" ? "error" : status);
+          if (message) setCloudMessage(message);
+        }
+      });
+      householdSyncRef.current = session;
+      void session.open(jsonState(stateRef.current)).then(() => {
+        if (session.active) setKitchenPreview("ready");
+      }).catch(() => { if (session.active) setKitchenPreview("error"); });
+      const timer = setInterval(() => { if (session.ready) void session.sync(); }, 1200);
+      return () => { clearInterval(timer); session.close(); householdSyncRef.current = null; };
+    }
     if (!client) {
       setSyncStatus("local");
       return;
@@ -2902,6 +2934,7 @@ export default function Home() {
       return data as Snapshot;
     };
     const session = new HouseholdSync({
+      prepare: merged => assignPendingKitchenExtras(merged as AppState) as typeof merged,
       read: () => request(),
       write: (version, state) => request(version, state),
       getLocal: () => jsonState(stateRef.current),
@@ -3149,7 +3182,7 @@ export default function Home() {
         </div>
       </aside>
 
-      <section className="workspace" inert={Boolean(cloudUser && !cloudLoaded && syncStatus === "loading")} aria-busy={Boolean(cloudUser && !cloudLoaded && syncStatus === "loading")}>
+      <section className="workspace" inert={Boolean((cloudUser && !cloudLoaded && syncStatus === "loading") || kitchenPreview === "loading" || kitchenPreview === "error")} aria-busy={Boolean((cloudUser && !cloudLoaded && syncStatus === "loading") || kitchenPreview === "loading" || kitchenPreview === "error")}>
         <header className="topbar">
           <div>
             <p className="eyebrow">{state.settings.householdName}</p>
@@ -3158,7 +3191,7 @@ export default function Home() {
           <div className="topbar-actions">
             {supabaseConfigured && !cloudUser
               ? <button type="button" className="sync-badge" onClick={() => { setActiveView("settings"); window.scrollTo(0, 0); }}>Account</button>
-              : <span className={classNames("sync-badge", `sync-${syncStatus}`)}>{syncStatusCopy(syncStatus)}</span>}
+              : <span className={classNames("sync-badge", `sync-${syncStatus}`)}>{kitchenPreview === "ready" ? "Kitchen test household connected" : kitchenPreview === "error" ? "Kitchen preview unavailable. Reload to retry." : syncStatusCopy(syncStatus)}</span>}
             <button className="icon-text-button" onClick={() => setActiveView("shopping")}>
               <ListChecks size={18} />
               {generatedCount} generated
