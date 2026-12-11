@@ -144,7 +144,7 @@ import { assignSnackGroup, defaultSnackGroups, snackColumn } from "@/lib/snacks"
 import { BatchRecipeGroups } from "@/components/batch-recipe-groups";
 import { BatchExtras } from "@/components/batch-extras";
 import { createManualShoppingItemFromLine, oldestShoppingAddFirst } from "@/lib/shopping-extras";
-import { reconcileKitchenShopping, addedShopExtras, isKitchenExtra, completeGuidedShop, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, finalizeGuidedList, nextKitchenReview, setBasketItem } from "@/lib/guided-shop";
+import { withdrawKitchenExtra, reconcileKitchenShopping, addedShopExtras, isKitchenExtra, completeGuidedShop, attendanceForSlot, attendancePortions, changeDiners, changeShopDates, createShop, defaultAttendance, dinnerNeedsMeal, migrateGuidedState, recipeAllowedForDinner, removeMealFromPlan, requiredShopItems, requirementSignature, resolveShop, supplyRequirement, scaleMealPortions, shopDates, finalizeGuidedList, nextKitchenReview, setBasketItem } from "@/lib/guided-shop";
 import type { DinnerAttendance, GuidedShop, SupplyCheck } from "@/lib/domain";
 import { ingredientIncludedInShopping } from "@/lib/domain";
 import { draftStorageKey, readDraftArchive, upsertDraftArchive, reviewRecipe, applyReviewSuggestion, acknowledgeReviewIssues, ingredientReviewFields, type ReviewIssue, type SavedRecipeDraft } from "@/lib/recipe-review";
@@ -2561,7 +2561,11 @@ export default function Home() {
   }
 
   function deleteShoppingItem(item: ShoppingListItem) {
-    if ((item.matchedParts ?? [item]).some(part => isKitchenExtra(part.id))) return;
+    const dashboardParts = (item.matchedParts ?? [item]).filter(part => isKitchenExtra(part.id));
+    if (dashboardParts.length) {
+      updateState(current => dashboardParts.reduce((next, part) => withdrawKitchenExtra(next, part.id), current));
+      return;
+    }
     const hiddenItemKey = shoppingHiddenItemKey(shoppingDateRange, item.id);
 
     updateState((current) => {
@@ -3205,7 +3209,7 @@ export default function Home() {
             extras={<><SnackSelections state={state} updateState={updateState} onOpenRecipe={openRecipe} onManageGroups={() => setAssigningRecipeGroups(true)} onAddRecipe={group => {
               applyDraft({ ...emptyDraft(), mealTypes: [group === "Breakfast" ? "breakfast" : "snack"], snackGroup: group });
               setEditingRecipeId(null); setImportMode("manual"); setReturnFromSnackRecipe(true); setActiveView("add");
-            }} />{renderShopping("extras")}</>} supplies={supplies} review={<KitchenReview state={state} currentReview={renderShopping("review")}
+            }} />{renderShopping("extras")}</>} supplies={supplies} review={<KitchenReview state={state} onDeleteItem={deleteShoppingItem} currentReview={renderShopping("review")}
               onStart={(shopId, item) => updateState(current => {
                 const next = current.guidedShop?.id === shopId && !current.guidedShop.completedAt ? current : nextKitchenReview(current);
                 if (!next || next.guidedShop?.id !== shopId) return current;
@@ -6379,7 +6383,7 @@ function ShoppingView({
                     <button className="icon-button" type="button" title={`Edit ${item.name}`} onClick={() => onEditItem(item)}>
                       <Pencil size={16} />
                     </button>
-                    {item.manual && !isKitchenExtra(item.id) && <button className="icon-button danger" type="button" title={`Delete ${item.name}`} onClick={() => onDeleteItem(item)}>
+                    {item.manual && <button className="icon-button danger" type="button" title={`Delete ${item.name}`} onClick={() => onDeleteItem(item)}>
                       <Trash2 size={16} />
                     </button>}
                   </li>
@@ -6497,6 +6501,7 @@ function ShoppingView({
             <div className="shopping-list">
               {group.items.map((item) => {
                 const sourceRecipeId = item.sourceRecipeIds?.[0];
+                const hasDashboardPart = item.matchedParts?.some(part => isKitchenExtra(part.id));
                 const itemIsClickable = item.category === "Other" || item.manual || Boolean(sourceRecipeId);
                 const productSelection = asdaProductSelections[shoppingPreferenceKey(item)];
                 const purchaseSummary = asdaPurchaseSummary(item, productSelection);
@@ -6553,9 +6558,9 @@ function ShoppingView({
                         onOpen={() => setEditingCategoryItemId(item.id)} onClose={() => setEditingCategoryItemId(null)}
                         onDetails={item.manual ? () => onEditItem(item) : sourceRecipeId ? () => onOpenRecipe(sourceRecipeId) : undefined}
                         onChange={(category) => { onUpdateCategory(item, category); setEditingCategoryItemId(null); }} />
-                      {!(item.matchedParts ?? [item]).some(part => isKitchenExtra(part.id)) && <button className="icon-button danger" title={item.manual ? "Delete item" : "Hide generated item"} onClick={() => onDeleteItem(item)}>
+                      <button className="icon-button danger" title={hasDashboardPart ? "Remove dashboard extras from this combined item" : item.manual ? "Delete item" : "Hide generated item"} onClick={() => onDeleteItem(item)}>
                         <Trash2 size={16} />
-                      </button>}
+                      </button>
                     </div>
                   </article>
                 );
@@ -6717,10 +6722,10 @@ function ManualShoppingItemModal({
             <Check size={18} />
             Save
           </button>
-          {!isKitchenExtra(item.id) && <button className="ghost-danger" type="button" onClick={onDelete}>
+          <button className="ghost-danger" type="button" onClick={onDelete}>
             <Trash2 size={18} />
             Delete
-          </button>}
+          </button>
         </div>
       </form>
     </div>

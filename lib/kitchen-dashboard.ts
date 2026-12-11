@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { addDays, cookingQuantity, formatDateKey, plannedRecipeIngredients, totalRecipeMinutes, type Ingredient, type AppState, type KitchenShoppingRequest, type PlannedMeal, type ShoppingListItem } from "./domain";
-import { reconcileKitchenShopping, reviseKitchenShoppingItem, isKitchenExtra, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, shopDates } from "./guided-shop";
+import { withdrawKitchenExtra, reconcileKitchenShopping, reviseKitchenShoppingItem, isKitchenExtra, attendanceForSlot, dinnerNeedsMeal, kitchenShoppingList, shopDates } from "./guided-shop";
 import { placeGuidedMeal } from "./guided-planning";
 import { createManualShoppingItemFromLine } from "./shopping-extras";
 
@@ -141,7 +141,7 @@ export function applyKitchenAction(state: AppState, action: KitchenAction): AppS
     const row = current.manualShoppingItems.find(item => item.id === action.id);
     if (!row || extraVersion(request, row) !== action.version)
       throw new KitchenItemConflict("This item changed. Close and reopen it to see the latest version.");
-    if (action.type === "deleteExtra") return reviseKitchenShoppingItem(current, row.id, { ...request, removed: true });
+    if (action.type === "deleteExtra") return withdrawKitchenExtra(current, row.id);
     const parsed = createManualShoppingItemFromLine(action.line);
     if (!parsed) throw new Error("Enter a shopping item.");
     const replacement = { ...row, name: parsed.name, canonicalName: parsed.canonicalName, quantity: parsed.quantity,

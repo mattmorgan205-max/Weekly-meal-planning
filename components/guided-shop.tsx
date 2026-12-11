@@ -89,8 +89,8 @@ export function GuidedShopView({ state, updateState, onDates, onOpenMeal, onRemo
   </div>;
 }
 
-export function KitchenReview({ state, currentReview, onStart }: {
-  state: AppState; currentReview: ReactNode; onStart: (shopId: string, item?: ShoppingListItem) => void;
+export function KitchenReview({ state, currentReview, onStart, onDeleteItem }: {
+  state: AppState; currentReview: ReactNode; onDeleteItem: (item: ShoppingListItem) => void; onStart: (shopId: string, item?: ShoppingListItem) => void;
 }) {
   const next = useMemo(() => nextKitchenReview(state), [state]);
   const shop = next?.guidedShop;
@@ -103,10 +103,15 @@ export function KitchenReview({ state, currentReview, onStart }: {
         <p>Tick an item to start this shop, or finish the list to record its Common extras.</p>
       </div><button type="button" className="primary-button" onClick={() => onStart(shop.id)}>Finish list</button></div>
       <div className="shopping-list">{resolveShop(requiredShopItems(next, shop), shop).map(({ required, buy }) => buy &&
-        <label key={required.id} className="shopping-item">
-          <input type="checkbox" checked={buy.checked} onChange={() => onStart(shop.id, required)} />
-          <span>{[buy.displayQuantity, buy.name].filter(Boolean).join(" ")}</span>
-        </label>)}</div>
+        <div key={required.id} className="shopping-item">
+          <label className="check-control">
+            <input id={`next-shop-${required.id}`} type="checkbox" checked={buy.checked} onChange={() => onStart(shop.id, required)} />
+            <Check size={16} />
+          </label>
+          <label htmlFor={`next-shop-${required.id}`}>{[buy.displayQuantity, buy.name].filter(Boolean).join(" ")}</label>
+          {(required.matchedParts ?? [required]).some(part => isKitchenExtra(part.id)) &&
+            <button type="button" className="icon-button danger" title={`Remove dashboard extras for ${buy.name}`} onClick={() => onDeleteItem(required)}><Trash2 size={16} /></button>}
+        </div>)}</div>
     </section> : currentReview}
     {previous.length > 0 && <details className="shopping-supplies"><summary>Completed shops</summary>
       {previous.map(([id, record]) => <details key={id}><summary>{dateLabel(record.startDate)} to {dateLabel(record.endDate)}</summary>

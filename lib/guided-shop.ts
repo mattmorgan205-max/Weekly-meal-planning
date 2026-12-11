@@ -181,6 +181,14 @@ export function kitchenShoppingList(state: AppState) {
     item.bought || item.removed ? [] : [{ id, name: item.name, quantity: item.displayQuantity }]);
 }
 
+// Both the wall and the shopping screens withdraw the original household request.
+export function withdrawKitchenExtra(state: AppState, id: string): AppState {
+  const current = reconcileKitchenShopping(state);
+  const request = current.kitchenShoppingRequests?.[id];
+  if (!isKitchenExtra(id) || !request || request.bought || request.removed) return current;
+  return reviseKitchenShoppingItem(current, id, { ...request, removed: true });
+}
+
 // A closed basket must keep the label and quantity that were reviewed, even when
 // an outstanding household request is edited or withdrawn after that shop.
 export function reviseKitchenShoppingItem(state: AppState, id: string, receipt: KitchenShoppingRequest, replacement?: ShoppingListItem): AppState {

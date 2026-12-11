@@ -20,6 +20,16 @@ async function handle(request: Request) {
   const db = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
   try {
     return await serveKitchen(request, {
+      photoStorage: {
+        household,
+        async sign(paths, seconds) {
+          const { data, error } = await db.storage.from("recipe-images").createSignedUrls(paths, seconds);
+          if (error) throw error;
+          const urls = new Map<string, string>();
+          for (const row of data ?? []) if (row.path && row.signedUrl && !row.error) urls.set(row.path, row.signedUrl);
+          return urls;
+        },
+      },
       async read() {
         const { data, error } = await db
           .from("household_app_snapshots")

@@ -1,8 +1,11 @@
 import { type AppState } from "./domain";
 import { applyKitchenAction, KitchenItemConflict, kitchenRecipeCard, kitchenView, parseKitchenAction } from "./kitchen-dashboard";
+import { dinnerPhotos, type PhotoStorage } from "./kitchen-photos";
 
 export type KitchenRecord = { state: AppState; revision: number };
 export type KitchenStore = {
+  publicOrigin?: string;
+  photoStorage?: PhotoStorage;
   read(): Promise<KitchenRecord>;
   write(previous: number, next: AppState): Promise<boolean>;
 };
@@ -19,7 +22,24 @@ export async function serveKitchen(request: Request, store: KitchenStore) {
   )
     return reply({ error: "Choose a valid week." }, 400);
   let record = await store.read();
-  if (request.method === "GET") return reply(kitchenView(record.state, record.revision, start));
+  async function weekReply({ state, revision }: KitchenRecord) {
+    const view = kitchenView(state, revision, start);
+    const planned = new Set(view.days.flatMap(day => day.meals.map(meal => meal.recipeId)));
+    const photos = await dinnerPhotos(
+      state.recipes.filter(recipe => planned.has(recipe.id)),
+      new URL(store.publicOrigin ?? request.url),
+      store.photoStorage,
+    );
+    const days = view.days.map(day => ({
+      ...day,
+      meals: day.meals.map(meal => ({
+        ...meal,
+        imageUrl: meal.recipeId ? photos.get(meal.recipeId) : undefined,
+      })),
+    }));
+    return reply({ ...view, days });
+  }
+  if (request.method === "GET") return weekReply(record);
   if (!request.headers.get("content-type")?.startsWith("application/json"))
     return reply({ error: "Expected JSON." }, 415);
   const raw = await request.text();
@@ -50,8 +70,8 @@ export async function serveKitchen(request: Request, store: KitchenStore) {
     } catch (error) {
       return reply({ error: error instanceof Error ? error.message : "Change unavailable." }, error instanceof KitchenItemConflict ? 409 : 422);
     }
-    if (next === record.state) return reply(kitchenView(record.state, record.revision, start));
-    if (await store.write(record.revision, next)) return reply(kitchenView(next, record.revision + 1, start));
+    if (next === record.state) return weekReply(record);
+    if (await store.write(record.revision, next)) return weekReply({ state: next, revision: record.revision + 1 });
     record = await store.read();
   }
   return reply({ error: "The household is updating. Try again." }, 409);

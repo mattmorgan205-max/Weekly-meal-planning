@@ -1,4 +1,5 @@
 import { addDays, formatDateKey, seedState, startOfWeek, type AppState, type PlannedMeal } from "@/lib/domain";
+import { greenRoastingTinRecipes } from "@/lib/green-roasting-tin-recipes";
 import { createShop, defaultAttendance } from "@/lib/guided-shop";
 import { serveKitchen, reply, type KitchenRecord } from "@/lib/kitchen-http";
 export const dynamic = "force-dynamic";
@@ -28,6 +29,9 @@ function seed(): KitchenRecord {
   dinner("sample-leftovers", 1, { recipeId: "recipe_lentil_ragu", peopleCount: 0, notes: "Leftovers" });
   dinner("sample-traybake", 3, { recipeId: "recipe_traybake" });
   dinner("sample-pasta", 3, { manualTitle: "Vegetable pasta" });
+  const pictured = greenRoastingTinRecipes.find(recipe => recipe.mealTypes.includes("dinner") && recipe.mealImageUrl)!;
+  state.recipes.push(pictured);
+  dinner("sample-pictured", 6, { recipeId: pictured.id });
   dinner("sample-curry", 5, { manualTitle: "Chickpea curry" });
   state.dinnerAttendance = { [date(4)]: { ...defaultAttendance(state.settings.diners ?? []), dinnerStatus: "out" } };
   return { state, revision: 1 };
@@ -61,6 +65,7 @@ async function handle(request: Request) {
     return reply({ state: record.state, version: record.revision, applied });
   }
   return serveKitchen(request, {
+    publicOrigin: demoOrigin,
     read: async () => ({ ...record }),
     write: async (previous, next) => {
       if (record.revision !== previous) return false;

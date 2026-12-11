@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commonExtraUsageForProfile, seedState, type AppState } from "../lib/domain";
 import {
+  withdrawKitchenExtra,
   addedShopExtras,
   isKitchenExtra,
   reconcileKitchenShopping,
@@ -177,7 +178,7 @@ test("opening another shop preserves a concurrent household extra without assign
   sync.close();
 });
 
-test("only wall requests are returned, with their original text, even after Weekwise edits or removes a row", () => {
+test("only wall requests are returned, with their original text, after edits or a missing storage row without an explicit withdrawal", () => {
   let state = household();
   const request = {type: "extra", line: "2 lemons", requestId: "1".repeat(32)} as const;
   state = applyKitchenAction(state, request);
@@ -445,4 +446,46 @@ test("a planned dinner card uses Weekwise portions, selected sides and the saved
   assert.ok(original.ingredients.includes("8 chicken thighs"));
   assert.deepEqual(original.steps, []);
   assert.notEqual(original.sessionKey, card.sessionKey);
+});
+
+test("deleting a household extra from Weekwise withdraws just that request and it stays gone on retry", () => {
+  let state = household();
+  const add = (id: string) => ({type: "extra", line: "2 pears", requestId: id.repeat(32)} as const);
+  state = applyKitchenAction(applyKitchenAction(state, add("1")), add("2"));
+  const [first, second] = kitchenView(state, 1, "2026-12-07").extras;
+  state = withdrawKitchenExtra(state, first.id);
+  state = applyKitchenAction(state, add("1"));
+  assert.deepEqual(kitchenView(state, 2, "2026-12-07").extras.map(row => row.id), [second.id]);
+  assert.equal(addedShopExtras(state, state.guidedShop!).some(row => row.id === first.id), false);
+  assert.equal(withdrawKitchenExtra(state, first.id), state);
+});
+
+test("the paired feed serves pictures for planned dinners only and scopes private paths to the household", async () => {
+  const state = household();
+  const recipe = state.recipes.find(r => r.id === "recipe_traybake")!;
+  state.recipes.find(r => r.id === "recipe_lentil_ragu")!.mealImagePath = "this-house/unplanned.jpg";
+  recipe.mealImageUrl = "/recipe-images/dish.jpg";
+  const signed: string[][] = [];
+  const store: KitchenStore = { read: async () => ({state, revision:1}), write: async () => false,
+    photoStorage: {household:"this-house", sign:async (paths) => {
+      signed.push(paths);
+      return new Map(paths.map(p => [p,"https://storage.example/signed/dish"]));
+    }} };
+  const read = async () => (await serveKitchen(new Request("https://week.example/api/kitchen?start=2026-12-07"),store)).json();
+  for (const path of ["other-house/private.jpg", "this-house/../other.jpg", "this-house/%2e%2e%2fother.jpg"]) {
+    recipe.mealImagePath = path;
+    const view = await read();
+    assert.equal(view.days[3].meals[0].imageUrl, "https://week.example/recipe-images/dish.jpg");
+    assert.equal(view.days[3].meals[1].imageUrl, undefined);
+    assert.equal(JSON.stringify(view).includes(path),false);
+  }
+  assert.deepEqual(signed,[]);
+  recipe.mealImagePath = "this-house/private.jpg";
+  assert.equal((await read()).days[3].meals[0].imageUrl,"https://storage.example/signed/dish");
+  await read();
+  assert.deepEqual(signed,[["this-house/private.jpg"]]);
+  recipe.mealImagePath = undefined;
+  recipe.mealImageUrl = undefined;
+  recipe.photoDataUrl = "private recipe scan";
+  assert.equal((await read()).days[3].meals[0].imageUrl,undefined);
 });
