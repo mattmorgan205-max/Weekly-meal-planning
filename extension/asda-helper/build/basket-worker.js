@@ -1,5 +1,8 @@
 "use strict";
 importScripts("background.js");
+chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage().catch((error) => {
+    console.warn("Could not open the Weekwise Asda Helper tab:", error.message);
+}));
 (() => {
     chrome.runtime.onConnect.addListener((port) => {
         if (port.name !== "weekwise-basket")

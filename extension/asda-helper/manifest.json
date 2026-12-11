@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Weekwise Asda Helper",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Guided Asda shopping helper for Weekwise Meal Planner shopping lists.",
   "permissions": ["storage", "scripting"],
   "host_permissions": [
@@ -13,8 +13,11 @@
     "service_worker": "build/basket-worker.js"
   },
   "action": {
-    "default_title": "Weekwise Asda Helper",
-    "default_popup": "popup.html"
+    "default_title": "Open Weekwise Asda Helper"
+  },
+  "options_ui": {
+    "page": "popup.html",
+    "open_in_tab": true
   },
   "content_scripts": [
     {

@@ -17,6 +17,7 @@ npm run build:extension
 3. Choose Load unpacked.
 4. Select this folder: `extension/asda-helper`.
 5. Open Weekwise, go to Shopping, and click Send to Asda Helper.
+6. Click the helper's toolbar icon to open its controls in a normal tab. Click again to return to it. You can also right-click the icon and choose **Options**, or bookmark the helper tab.
 
 If your deployed Vercel URL changes, update the URL in `manifest.json`, then reload the extension.
 

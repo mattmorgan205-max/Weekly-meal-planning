@@ -1,4 +1,8 @@
 importScripts("background.js");
+// Let Chrome open or focus the helper's own tab without access to other tabs' URLs.
+chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage().catch((error:Error) => {
+  console.warn("Could not open the Weekwise Asda Helper tab:", error.message);
+}));
 (() => {
   chrome.runtime.onConnect.addListener((port: any) => {
     if (port.name !== "weekwise-basket") return;
