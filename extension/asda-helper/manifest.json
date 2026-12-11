@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Weekwise Asda Helper",
-  "version": "0.1.1",
+  "version": "0.3.0",
   "description": "Guided Asda shopping helper for Weekwise Meal Planner shopping lists.",
   "permissions": ["storage", "scripting"],
   "host_permissions": [
@@ -10,7 +10,7 @@
     "https://weekly-meal-planning-alpha.vercel.app/*"
   ],
   "background": {
-    "service_worker": "build/background.js"
+    "service_worker": "build/basket-worker.js"
   },
   "action": {
     "default_title": "Weekwise Asda Helper",
@@ -26,7 +26,7 @@
     },
     {
       "matches": ["https://groceries.asda.com/*", "https://www.asda.com/groceries/*"],
-      "js": ["build/product-policy.js", "build/asda-content.js"],
+      "js": ["build/product-policy.js", "build/basket-ai-review.js", "build/asda-content.js"],
       "css": ["asda-overlay.css"],
       "run_at": "document_idle"
     }

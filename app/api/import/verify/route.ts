@@ -1,5 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { flash, lite, parseInput, verifyWithGemini } from "@/lib/gemini-verifier";
+import type { Ledger } from "@/lib/gemini-verifier";
+import { parseBasket, verifyBasketWithGemini } from "@/lib/gemini-basket";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -50,10 +52,10 @@ export async function POST(request: Request) {
       const body = await readBody(request);
       household = body.householdId;
       if (typeof household !== "string" || !/^[a-f0-9-]{36}$/i.test(household)) return reply("invalid", 400);
-      input = parseInput(body);
+      input = body.mode === "basket" ? { basket: parseBasket(body.basket) } : parseInput(body);
     } catch { return reply("invalid", 400); }
 
-    const result = await verifyWithGemini(input, {
+    const ledger: Ledger = {
       async reserve(fingerprint, model, microGBP) {
         const { data, error } = await db.rpc("reserve_recipe_check", {
           p_household: household, p_user: user.id, p_fingerprint: fingerprint, p_model: model, p_micro_gbp: microGBP
@@ -65,7 +67,9 @@ export async function POST(request: Request) {
         const { error } = await db.rpc("settle_recipe_check", { p_id: id, p_micro_gbp: microGBP });
         if (error) console.warn("Recipe check kept full reservation:", error.code);
       }
-    }, config.key);
+    };
+    const result = "basket" in input ? await verifyBasketWithGemini(input.basket, ledger, config.key)
+      : await verifyWithGemini(input, ledger, config.key);
     return Response.json(result);
   } catch (error) {
     // Never log recipe contents, provider response bodies, keys or bearer tokens.

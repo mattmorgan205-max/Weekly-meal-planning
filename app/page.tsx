@@ -196,6 +196,7 @@ type AsdaHelperQueueItem = {
 };
 type AsdaHelperQueue = {
   version: 1;
+  householdId?: string;
   createdAt: string;
   sourceUrl: string;
   rangeStartDate: string;
@@ -1287,6 +1288,29 @@ export default function Home() {
   const checkedCount = shoppingList.filter((item) => item.checked).length;
   const supabaseConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   const inboxReadOnly = cloudHouseholds.some(h => h.id === activeHouseholdId && h.role === "viewer");
+  useEffect(() => {
+    if (!cloudUser || !cloudLoaded || inboxReadOnly || !activeHouseholdId) return;
+    const controller = new AbortController();
+    const review = async (event: MessageEvent) => {
+      const msg = event.data;
+      if (event.source !== window || event.origin !== location.origin || msg?.source !== asdaHelperExtensionSource ||
+        msg.type !== "ASDA_GEMINI_REQUEST" || msg.householdId !== activeHouseholdId || typeof msg.id !== "string") return;
+      let result: unknown = {status:"forbidden"};
+      try {
+        const session = (await getSupabaseClient()?.auth.getSession())?.data.session;
+        if (session && !controller.signal.aborted && cloudHouseholdIdRef.current === activeHouseholdId) {
+          const res = await fetch("/api/import/verify", {method:"POST", signal:controller.signal,
+            headers:{"Content-Type":"application/json",Authorization:"Bearer " + session.access_token},
+            body:JSON.stringify({mode:"basket",householdId:activeHouseholdId,basket:msg.basket})});
+          result = await res.json();
+        }
+      } catch { result = {status:"unavailable"}; }
+      window.postMessage({source:asdaHelperAppSource,type:"ASDA_GEMINI_RESPONSE",id:msg.id,
+        result:controller.signal.aborted ? {status:"forbidden"} : result},location.origin);
+    };
+    window.addEventListener("message",review);
+    return () => { controller.abort(); window.removeEventListener("message",review); };
+  }, [cloudUser,cloudLoaded,activeHouseholdId,inboxReadOnly]);
   const verification = useRecipeVerification(cloudUser, cloudLoaded && !inboxReadOnly ? activeHouseholdId : null,
     draft.id, setDraft);
   // A slow photo response must not replace a draft edited or switched during the read.
@@ -3103,7 +3127,7 @@ export default function Home() {
     onComplete={() => updateState(current => completeGuidedShop(current, activeShop.id))}
     onMethod={method => updateState(current => ({ ...current, guidedShop: { ...current.guidedShop!, method } }))}
     onCopy={copyShoppingList} onPrint={() => window.print()} />;
-  const renderShopping = (mode: "all" | "extras" | "review") => <ShoppingView mode={mode}
+  const renderShopping = (mode: "all" | "extras" | "review") => <ShoppingView mode={mode} householdId={activeHouseholdId}
     addedExtras={addedShopExtras(state, activeShop)}
     items={mode === "all" ? shoppingList : buyItems} requiredItems={requiredShoppingItems} shop={activeShop} exportBlocked={exportBlocked}
     supplies={supplies} reviewActions={reviewActions} onApplyDates={applyShoppingDates}
@@ -3122,7 +3146,7 @@ export default function Home() {
     onCopy={copyShoppingList} onPrint={() => window.print()} onRestoreGenerated={restoreHiddenGeneratedShoppingItems} />;
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" data-asda-household={cloudUser && cloudLoaded && !inboxReadOnly ? activeHouseholdId : undefined}>
       {editingShopItem && (editingShopItem.merge || editingShopItem.item.matchedParts ? <ShoppingMatchDialog source={editingShopItem.item}
         items={requiredShoppingItems} settings={state.settings} onClose={() => setEditingShopItem(null)} onEdit={editShopItem}
         onChange={choice => {
@@ -5991,6 +6015,7 @@ function AddRecipeView({
 }
 
 function ShoppingView({
+  householdId,
   mode, requiredItems, addedExtras, shop, supplies, reviewActions, onApplyDates, exportBlocked,
   items,
   settings,
@@ -6022,6 +6047,7 @@ function ShoppingView({
   onRestoreGenerated
 }: {
   mode: "all" | "extras" | "review";
+  householdId: string | null;
   requiredItems: ShoppingListItem[];
   addedExtras: ShoppingListItem[];
   shop: GuidedShop;
@@ -6093,6 +6119,7 @@ function ShoppingView({
   function buildAsdaHelperQueue(): AsdaHelperQueue {
     return {
       version: 1,
+      householdId: householdId ?? undefined,
       createdAt: new Date().toISOString(),
       sourceUrl: window.location.href,
       rangeStartDate,

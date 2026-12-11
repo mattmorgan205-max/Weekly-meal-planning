@@ -66,6 +66,26 @@
     });
     if (!extensionContextReady())
         return;
+    chrome.runtime.onMessage.addListener((message, sender, reply) => {
+        if (sender.id !== chrome.runtime.id || !["BASKET_HOUSEHOLD", "CHECK_WITH_GEMINI"].includes(message.type ?? ""))
+            return;
+        const matches = !!message.householdId && document.querySelector("main[data-asda-household]")?.dataset.asdaHousehold === message.householdId;
+        if (message.type === "BASKET_HOUSEHOLD" || !matches) {
+            reply({ matches, status: "forbidden" });
+            return;
+        }
+        const id = crypto.randomUUID();
+        const done = (result) => { clearTimeout(timer); window.removeEventListener("message", receive); reply(result); };
+        const receive = (event) => {
+            if (event.source === window && event.origin === location.origin && event.data?.source === appSource &&
+                event.data.type === "ASDA_GEMINI_RESPONSE" && event.data.id === id)
+                done(event.data.result);
+        };
+        const timer = window.setTimeout(() => done({ status: "timeout" }), 40000);
+        window.addEventListener("message", receive);
+        window.postMessage({ source: extensionSource, type: "ASDA_GEMINI_REQUEST", id, householdId: message.householdId, basket: message.basket }, location.origin);
+        return true;
+    });
     try {
         chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             if (message.type !== "APPLY_UPDATE")

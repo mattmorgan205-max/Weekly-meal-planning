@@ -113,6 +113,10 @@
   padding-top: 8px;
   border-top: 1px solid #d9decf;
 }
+#weekwise-ai-work, #weekwise-ai-work article > div { display: grid; gap: 6px; min-width: 0; }
+#weekwise-ai-work [role="status"]:empty { display: none; }
+#weekwise-ai-work a { color: #245c45; overflow-wrap: anywhere; }
+#weekwise-ai-work article, #weekwise-ai-work details { overflow-wrap: anywhere; }
 
 #weekwise-asda-helper .weekwise-recommend-head {
   display: grid;

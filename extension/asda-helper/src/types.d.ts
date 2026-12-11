@@ -29,6 +29,7 @@ interface AsdaHelperQueueItem {
 
 interface AsdaHelperQueue {
   version: 1;
+  householdId?: string;
   createdAt: string;
   sourceUrl: string;
   rangeStartDate: string;

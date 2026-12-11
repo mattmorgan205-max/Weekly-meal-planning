@@ -21,6 +21,10 @@
     let confirmVisibleSignature;
     let choiceGroups = new Map();
     let findingChoices = false;
+    let aiReview;
+    let lastAiMatches;
+    let startingAi = false;
+    let pendingAiQueue;
     function sendMessage(message) {
         const messageWithFallback = latestState ? { ...message, fallbackState: latestState } : message;
         return new Promise((resolve) => chrome.runtime.sendMessage(messageWithFallback, (response) => {
@@ -117,8 +121,11 @@
         return lines.sort((a, b) => b.length - a.length)[0] ?? value.trim();
     }
     function findProductContainer(anchor) {
+        const tile = anchor.closest("article,li,[data-testid='product-tile'],[data-auto-id='product-tile']");
+        if (tile && Array.from(tile.querySelectorAll("a[href*='/product/']")).every(a => productKey(a.href) === productKey(anchor.href)))
+            return tile;
         let current = anchor;
-        for (let depth = 0; current && depth < 8; depth += 1) {
+        for (let depth = 0; current && !current.matches("body,main,html") && depth < 8; depth += 1) {
             const text = visibleText(current);
             const hasButton = Boolean(current.querySelector("button, [role='button']"));
             if (text.length > 45 && (hasButton || /(?:\u00a3|£|\d+p\b)/i.test(text)))
@@ -172,6 +179,7 @@
         return null;
     }
     function extractProductQuantity(value) {
+        value = value.replace(/(?:\/|\bper)\s*(?:\d+(?:\.\d+)?\s*)?(?:kg|g|ml|l|cl|each|item)\b/gi, " ");
         const multiplied = value.match(/\b(\d+)\s*[x\u00d7]\s*(\d+(?:\.\d+)?)\s*(kg|g|ml|l|cl)\b/i);
         if (multiplied) {
             const count = Number(multiplied[1]);
@@ -249,7 +257,7 @@
     }
     function scanVisibleProducts() {
         const products = new Map();
-        const anchors = Array.from(document.querySelectorAll("a[href]")).filter((anchor) => /\/(?:groceries\/)?product\//i.test(anchor.href));
+        const anchors = Array.from(document.querySelectorAll("a[href]")).filter((anchor) => !insideWeekwiseHelper(anchor) && /\/(?:groceries\/)?product\//i.test(anchor.href));
         anchors.forEach((anchor) => {
             const url = absoluteUrl(anchor.href);
             if (products.has(url))
@@ -525,6 +533,7 @@
             line.packQuantity, line.packUnit, line.totalQuantity, line.totalUnit])).sort());
     }
     function stopBasketWatch() {
+        aiReview = undefined;
         scanProducts = [];
         scanGeneration++;
         confirmVisibleSignature = undefined;
@@ -591,16 +600,16 @@
         });
         return score;
     }
-    function allocateBasket(state, lines) {
+    function allocateBasket(state, lines, matches) {
         const items = state.queue.items;
-        const rows = items.map(item => {
+        const rows = items.map((item, r) => {
             const amount = item.requiredQuantity ?? item.quantity;
             const required = toBaseQuantity(amount, item.requiredUnit ?? item.unit);
             const display = (item.displayQuantity ?? "").trim().toLowerCase();
             const presence = amount == null && !/\d/.test(display) && (!display ||
                 display === (item.requiredUnit ?? item.unit)?.toLowerCase() || /^(?:as needed|as required|to taste|unspecified|optional)$/.test(display));
             return { item, required, presence, used: 0, present: false, candidates: [],
-                assigned: [], variant: false, uncertain: false };
+                assigned: [], variant: false, uncertain: !!matches?.[r].uncertain };
         });
         const remaining = lines.map(() => 1);
         const edges = rows.flatMap((row, r) => lines.flatMap((line, l) => {
@@ -608,14 +617,24 @@
             const saved = state.productLinks[row.item.shoppingKey] || row.item.savedProductUrl;
             const exactUrl = Boolean(saved && line.url && productKey(absoluteUrl(saved)) === line.url);
             const exactName = exactItemNameMatch(row.item.name, line.name);
-            if (!exactUrl && !exactName && score < 20)
+            const semantic = matches?.[r].lines.includes(l) && !matches[r].uncertain;
+            if (matches && !semantic && !exactUrl) {
+                if (normalizeText(row.item.name) === normalizeText(line.name))
+                    row.uncertain = true;
+                return [];
+            }
+            if (!semantic && !exactUrl && !exactName && (matches || score < 20))
+                return [];
+            const group = choiceGroups.get(row.item.itemId);
+            const chosen = group?.products[group.selected ?? -1];
+            if (matches && chosen && productKey(chosen.url) !== line.url)
                 return [];
             if (!compatibleAsdaVariant(row.item.name, line.name) ||
                 row.item.avoidTerms?.some(term => normalizeText(line.name).includes(normalizeText(term)))) {
                 row.variant = true;
                 return [];
             }
-            if (!exactUrl && !exactName) {
+            if (!semantic && !exactUrl && !exactName) {
                 row.uncertain = true;
                 return [];
             }
@@ -643,6 +662,10 @@
                 if (!req || row.used >= req.quantity - 1e-9)
                     continue;
                 const packRequested = /^(?:pack|tin|can)s?$/i.test(row.item.requiredUnit ?? row.item.unit ?? "");
+                if (matches && req.family === "count" && !packRequested && (!line.packQuantity || line.packUnit !== "item")) {
+                    row.uncertain = true;
+                    continue;
+                }
                 const capacity = req.family === "count" && (packRequested || line.totalUnit !== "item")
                     ? toBaseQuantity(line.lineQuantity, "item") : toBaseQuantity(line.totalQuantity, line.totalUnit);
                 if (!capacity || capacity.family !== req.family || !(capacity.quantity > 0)) {
@@ -914,8 +937,10 @@
             missing: basketChecks.filter((check) => check.status === "missing").length,
             unknown: basketChecks.filter((check) => check.status === "unknown").length
         };
-        const reviewChecks = reviewableBasketChecks();
         const current = checkedBasket !== undefined;
+        if (aiReview && (!current || !latestState?.queue || aiReview.signature !== aiSignature(latestState)))
+            aiReview = undefined;
+        const reviewChecks = aiReview ? [] : reviewableBasketChecks();
         return `
         <div class="weekwise-recommend-head">
           <strong>Basket verifier</strong>
@@ -925,9 +950,11 @@
         ${scanProducts.length ? '<details><summary>Products read (' + scanProducts.length + ')</summary><ul>' +
             scanProducts.map(name => '<li>' + escapeHtml(name) + '</li>').join('') + '</ul></details>' : ""}
         ${confirmVisibleSignature !== undefined ? '<button id="weekwise-confirm-visible" type="button">All trolley items are visible</button>' : ""}
+        ${isBasketPage() && !aiReview ? '<button type="button" id="weekwise-ai-check" title="Send shopping names and quantities to Gemini via Weekwise">Check shopping list with AI</button>' : ""}
+        ${aiReview ? renderAiReview(aiReview) : ""}
         ${current && reviewChecks.length ? `<button id="weekwise-copy-remaining" type="button">Copy remaining shop for ChatGPT</button><small id="weekwise-copy-result" role="status"></small>` : ""}
         ${current && reviewChecks.length ? `<button id="weekwise-find-choices" type="button" ${findingChoices ? "disabled" : ""}>${findingChoices ? "Finding product choices..." : choiceGroups.size ? "Refresh product choices" : "Find product choices"}</button>` : ""}
-        ${basketChecks.length
+        ${basketChecks.length && !aiReview
             ? `<small id="weekwise-basket-counts" class="weekwise-note">${counts.ok} ok · ${counts.short} short · ${counts.missing} missing · ${counts.unknown} review</small>`
             : ""}
         ${reviewChecks.length
@@ -948,7 +975,7 @@
                     `)
                 .join("")}
               </div>`
-            : basketChecks.length
+            : basketChecks.length && !aiReview
                 ? `<div class="weekwise-basket-card weekwise-basket-ok"><strong>All checked items look adequate</strong><small>Still review substitutions and freshness before checkout.</small></div>`
                 : ""}
     `;
@@ -1187,6 +1214,226 @@
         }
         return { ok: false, error: "No single safe Asda add button was found." };
     }
+    function aiSnapshot(state) {
+        return { requirements: state.queue.items.map(i => ({
+                name: i.name, need: i.displayQuantity || [i.requiredQuantity ?? i.quantity, i.requiredUnit ?? i.unit].filter(x => x != null).join(" ") || "unspecified",
+                avoid: i.avoidTerms ?? []
+            })), trolley: basketLines.map(l => ({ name: l.name, packs: l.lineQuantity ?? null, size: l.packQuantity ?? null, unit: l.packUnit ?? "" })) };
+    }
+    function aiSignature(state) {
+        return JSON.stringify([state.queue?.createdAt, checkedBasket, basketLines.map(l => l.url || l.name),
+            [...approved], [...choiceGroups].map(([id, g]) => [id, g.selected, g.products[g.selected ?? -1]?.url])]);
+    }
+    function neededPacks(item, check, size, unit) {
+        const rawUnit = item.requiredUnit ?? item.unit ?? "";
+        const req = toBaseQuantity(item.requiredQuantity ?? item.quantity, rawUnit);
+        if (!req)
+            return item.quantity == null && item.requiredQuantity == null &&
+                !/\d/.test(item.displayQuantity ?? "") && check.status === "missing" ? 1 : undefined;
+        const pack = /^(?:pack|tin|can)s?$/i.test(rawUnit) ? { quantity: 1, family: "count" } : toBaseQuantity(size, unit);
+        if (!pack || pack.family !== req.family || !(pack.quantity > 0))
+            return;
+        const delta = req.quantity - (check.basketQuantity ?? 0);
+        const n = Math.ceil(delta / pack.quantity - 1e-9);
+        return Number.isSafeInteger(n) && n > 0 && n <= 20 ? n : undefined;
+    }
+    function aiRows(state, review) {
+        return allocateBasket(state, basketLines, review.matches).filter(c => !approved.has(c.itemId) &&
+            choiceGroups.get(c.itemId)?.selected !== -1 && c.status !== "ok");
+    }
+    function missingOptions(item, review) {
+        const g = choiceGroups.get(item.itemId), chosen = g?.products[g.selected ?? -1];
+        const saved = item.savedProductName && asdaReviewProductUrl(item.savedProductUrl) ? { name: item.savedProductName,
+            url: item.savedProductUrl, quantity: item.savedPackQuantity, unit: item.savedPackUnit, packSizeText: item.savedPackSizeText } : undefined;
+        const options = chosen ? [chosen] : review.options.get(item.itemId) ?? (saved ? [saved] : []);
+        return options.filter(p => asdaReviewProductUrl(p.url) && compatibleAsdaVariant(item.name, p.name) &&
+            !(item.avoidTerms ?? []).some(term => term.trim() && normalizeText(p.name).includes(normalizeText(term))) &&
+            !basketLines.some(l => l.url === asdaReviewProductUrl(p.url))).slice(0, 3);
+    }
+    function renderAiReview(review) {
+        const state = latestState;
+        const rows = review.matches ? aiRows(state, review) : [];
+        const issues = rows.filter(r => r.status !== "unknown"), unknown = rows.filter(r => r.status === "unknown");
+        const cards = issues.map(row => {
+            const i = state.queue.items.findIndex(i => i.itemId === row.itemId), item = state.queue.items[i];
+            const line = basketLines.find(l => l.url && l.url === row.basketProductUrl);
+            const disabled = review.busy ? " disabled" : "";
+            const confirm = (packs, option) => '<button type="button" class="weekwise-primary" data-ai-confirm="' + i + '" data-option="' + option + '"' + disabled + '>Confirm: add ' + packs + ' pack' + (packs === 1 ? '' : 's') + '</button>';
+            const options = row.status === "missing" ? missingOptions(item, review) : [];
+            const proposal = row.status === "short" ? neededPacks(item, row, line?.packQuantity, line?.packUnit) : undefined;
+            return '<article class="weekwise-basket-card"><strong>' + escapeHtml(item.name) + ' &middot; ' + (row.status === "short" ? "Short" : "Missing") +
+                '</strong><small>Need: ' + escapeHtml(item.displayQuantity || "unspecified") + '. ' + escapeHtml(row.message) + '</small>' +
+                (row.status === "short" ? (line ? '<small>' + escapeHtml(line.name) + '</small>' : '') +
+                    (proposal && line?.canIncrease && line.lineQuantity != null ? confirm(proposal, -1) : '<small>Adjust this quantity in the trolley.</small>') :
+                    options.map((p, k) => {
+                        const n = neededPacks(item, row, p.quantity, p.unit);
+                        return '<div><small>' + escapeHtml([p.name, p.packSizeText, p.priceText, p.unitPriceText].filter(Boolean).join(" · ")) + '</small>' +
+                            (n ? confirm(n, k) : '<a href="' + escapeHtml(asdaReviewProductUrl(p.url)) + '" target="_blank" rel="noopener noreferrer">Check pack size at ASDA</a>') + '</div>';
+                    }).join("") + (!choiceGroups.get(item.itemId)?.products[choiceGroups.get(item.itemId)?.selected ?? -1] ?
+                        '<button type="button" data-ai-find="' + i + '"' + disabled + '>' + (review.options.has(item.itemId) ? 'Refresh pack options' : 'Find pack options') + '</button>' : '') +
+                        (review.options.has(item.itemId) && !options.length ? '<small>No verified pack. <a target="_blank" rel="noopener noreferrer" href="https://groceries.asda.com/search/' + encodeURIComponent(item.name) + '">Choose at ASDA</a></small>' : '')) + '</article>';
+        }).join("");
+        return '<section id="weekwise-ai-work"><div class="weekwise-recommend-head"><strong>Gemini basket check</strong><button id="weekwise-ai-close" type="button"' + (review.busy ? ' disabled' : '') + '>Close</button></div>' +
+            '<small role="status">' + escapeHtml(review.message ?? (review.matches ? '' : 'Comparing your list and trolley...')) + '</small>' +
+            (review.matches && !issues.length ? '<small>' + (unknown.length ? 'No definite shortages.' : 'All checked items are covered.') + '</small>' : '') +
+            cards + (unknown.length ? '<details><summary>Check manually (' + unknown.length + ')</summary>' + unknown.map(r => escapeHtml(r.name)).join(', ') + '</details>' : '') + '</section>';
+    }
+    async function beginAiReview(state) {
+        if (startingAi || aiReview || !state.queue || !isBasketPage())
+            return;
+        startingAi = true;
+        try {
+            if (checkedBasket === undefined) {
+                pendingAiQueue = state.queue.createdAt;
+                if (!await verifyBasket(state))
+                    return;
+            }
+            pendingAiQueue = undefined;
+            if (!checkStillCurrent() || latestState?.queue?.createdAt !== state.queue.createdAt)
+                return;
+            const review = { signature: aiSignature(state), options: new Map() };
+            aiReview = review;
+            render();
+            if (lastAiMatches?.signature === review.signature && Date.now() - lastAiMatches.at < 300000) {
+                review.matches = lastAiMatches.matches;
+                render();
+                return;
+            }
+            const result = await basketRequest({ shop: state.queue.createdAt, basket: aiSnapshot(state) });
+            if (aiReview !== review || !checkStillCurrent() || review.signature !== aiSignature(state))
+                return;
+            const m = result?.matches;
+            if (result?.status === "ok" && Array.isArray(m) && m.length === state.queue.items.length && m.every(row => typeof row?.uncertain === "boolean" && Array.isArray(row.lines) && row.lines.every(i => Number.isInteger(i) && i >= 0 && i < basketLines.length))) {
+                review.matches = m;
+                lastAiMatches = { signature: review.signature, matches: m, at: Date.now() };
+            }
+            else
+                review.message = basketFailure(result?.status === "ok" ? "unreadable" : result?.status);
+            render();
+        }
+        finally {
+            startingAi = false;
+        }
+    }
+    async function applyPacks(scope, baseline, count, firstAdd) {
+        const deadline = performance.now() + 30000;
+        for (let step = 0; step < count; step++) {
+            const el = scope(), expected = baseline + step;
+            if (!el || performance.now() > deadline || count < 1 || count > 20 || !Number.isSafeInteger(count))
+                return false;
+            const observed = extractBasketLineQuantity(el);
+            if (firstAdd && !step) {
+                if (observed !== undefined && observed !== 0 || findIncreaseButton(el))
+                    return false;
+                const add = visibleEnabledControls(el).filter(b => /^(?:add|add to (?:basket|trolley|cart))$/i.test((b.getAttribute("aria-label") || visibleText(b)).trim()));
+                if (add.length !== 1)
+                    return false;
+                add[0].click();
+            }
+            else {
+                if (observed !== expected)
+                    return false;
+                const plus = findIncreaseButton(el), input = quantityInput(el), select = quantitySelect(el);
+                if (plus && /increase|increment|add one|add 1|plus|quantity up|^[+＋]$/i.test(controlLabel(plus)))
+                    plus.click();
+                else if (input) {
+                    setControlValue(input, String(expected + 1));
+                    input.blur();
+                }
+                else if (select && Array.from(select.options).some(o => o.value === String(expected + 1)))
+                    setControlValue(select, String(expected + 1));
+                else
+                    return false;
+            }
+            let verified = false;
+            for (let poll = 0; poll < 16; poll++) {
+                await wait(180);
+                const current = scope();
+                if (!current)
+                    return false;
+                const qty = extractBasketLineQuantity(current);
+                if (qty === expected + 1) {
+                    verified = true;
+                    break;
+                }
+                if (qty !== undefined && qty !== expected)
+                    return false;
+            }
+            if (!verified)
+                return false;
+        }
+        return true;
+    }
+    async function aiAction(state, button) {
+        const review = aiReview, i = Number(button.dataset.aiFind ?? button.dataset.aiConfirm);
+        const item = state.queue?.items[i];
+        if (!review?.matches || review.busy || !item || !checkStillCurrent() || aiReview !== review || review.signature !== aiSignature(state))
+            return;
+        const row = aiRows(state, review).find(r => r.itemId === item.itemId);
+        if (!row || row.status === "unknown")
+            return;
+        review.busy = item.itemId;
+        if (button.hasAttribute("data-ai-find")) {
+            review.message = "Finding packs at ASDA...";
+            render();
+            const response = await sendMessage({ type: "FIND_REVIEW_CHOICES", itemId: item.itemId });
+            if (aiReview !== review || !checkStillCurrent())
+                return;
+            review.options.set(item.itemId, response.choices ?? []);
+            review.busy = undefined;
+            review.message = response.error ?? "";
+            render();
+            return;
+        }
+        const line = basketLines.find(l => l.url && l.url === row.basketProductUrl);
+        const product = row.status === "missing" ? missingOptions(item, review)[Number(button.dataset.option)] : undefined;
+        const count = neededPacks(item, row, product?.quantity ?? line?.packQuantity, product?.unit ?? line?.packUnit);
+        if (!count || (!product && (!line?.element || line.lineQuantity == null))) {
+            review.busy = undefined;
+            return;
+        }
+        review.message = "Confirming the change with ASDA...";
+        render();
+        let ok = false;
+        const original = basketLines.slice(), targetUrl = product ? asdaReviewProductUrl(product.url) : line.url;
+        const others = basketSignature(original.filter(l => l.url !== targetUrl));
+        const active = () => latestState?.queue?.createdAt === state.queue?.createdAt && isBasketPage();
+        basketObserver.disconnect();
+        window.clearTimeout(checkTimer);
+        checkTimer = undefined;
+        try {
+            if (product) {
+                const result = await basketRequest({ shop: state.queue.createdAt, action: "add", item: item.itemId, product, count });
+                ok = result?.status === "applied";
+            }
+            else {
+                ok = await applyPacks(() => {
+                    if (!active())
+                        return null;
+                    const scan = scanTrolley(), target = scan.lines.find(l => l.url === targetUrl);
+                    return !scan.readiness.blocked && (scan.readiness.countKnown || (!checkedWithCount && scan.layout === checkedLayout)) && basketSignature(scan.lines.filter(l => l.url !== targetUrl)) === others &&
+                        target?.name === line.name && target.packQuantity === line.packQuantity && target.packUnit === line.packUnit ? target.element : null;
+                }, line.lineQuantity, count, false);
+            }
+        }
+        finally {
+            if (active()) {
+                const verified = await verifyBasket(state, undefined, true);
+                const after = basketLines.find(l => l.url === targetUrl), unchanged = others === basketSignature(basketLines.filter(l => l.url !== targetUrl));
+                if (verified && ok && unchanged && after && after.lineQuantity === (line?.lineQuantity ?? 0) + count) {
+                    const key = (l) => l.url || l.name;
+                    const index = new Map(basketLines.map((l, i) => [key(l), i]));
+                    const remapped = review.matches.map((m, r) => ({ uncertain: m.uncertain, lines: [...new Set([...m.lines.map(n => index.get(key(original[n]))),
+                                ...(product && r === i ? [index.get(key(after))] : [])])] }));
+                    aiReview = { ...review, matches: remapped, signature: aiSignature(state), busy: undefined, message: "Added " + count + " pack" + (count === 1 ? "" : "s") + " of " + item.name + "." };
+                }
+                else
+                    basketMessage = ok ? "ASDA accepted the change. Refresh the trolley to see the latest quantities before adding more." :
+                        "The full change was not confirmed. Check the live quantity before trying again; Weekwise did not retry.";
+                render();
+            }
+        }
+    }
     async function copyRemaining(state) {
         if (!checkStillCurrent())
             return;
@@ -1225,6 +1472,8 @@
             if (!group)
                 return;
             group.selected = Number(input.value);
+            if (aiReview)
+                render();
             const result = panel.querySelector("#weekwise-copy-result");
             if (result)
                 result.textContent = "Choice recorded. Copy the updated brief to continue in ChatGPT.";
@@ -1232,10 +1481,12 @@
         panel.addEventListener("click", async (event) => {
             const button = event.target instanceof Element ? event.target.closest("button") : null;
             const state = latestState;
-            if (!button || !state || button.disabled)
+            if (!button || !state || button.disabled || (!event.isTrusted &&
+                (button.id === "weekwise-ai-check" || button.hasAttribute("data-ai-confirm") || button.hasAttribute("data-ai-find"))))
                 return;
             switch (button.id) {
                 case "weekwise-verify-basket":
+                    pendingAiQueue = undefined;
                     if (isBasketPage())
                         await verifyBasket(state);
                     else {
@@ -1245,8 +1496,16 @@
                     }
                     return;
                 case "weekwise-confirm-visible":
-                    if (confirmVisibleSignature !== undefined)
-                        await verifyBasket(state, confirmVisibleSignature);
+                    if (confirmVisibleSignature !== undefined && await verifyBasket(state, confirmVisibleSignature) &&
+                        pendingAiQueue === state.queue?.createdAt && pendingAiQueue !== undefined)
+                        await beginAiReview(state);
+                    return;
+                case "weekwise-ai-check":
+                    await beginAiReview(state);
+                    return;
+                case "weekwise-ai-close":
+                    aiReview = undefined;
+                    render();
                     return;
                 case "weekwise-copy-remaining":
                     await copyRemaining(state);
@@ -1254,6 +1513,10 @@
                 case "weekwise-find-choices":
                     await findChoices();
                     return;
+            }
+            if (button.hasAttribute("data-ai-confirm") || button.hasAttribute("data-ai-find")) {
+                await aiAction(state, button);
+                return;
             }
             const id = button.closest("[data-item-id]")?.dataset.itemId;
             if (!id || !checkStillCurrent())
@@ -1549,9 +1812,41 @@
             }
             const choices = recommendProducts(item, state, products.filter(p => p.available !== false && exactItemNameMatch(item.name, p.name) &&
                 !(item.avoidTerms ?? []).some(term => normalizeText(p.name).includes(normalizeText(term))) &&
-                /^https:\/\/(?:www|groceries)\.asda\.com\/(?:groceries\/)?product\//i.test(p.url))).map(({ product: p }) => ({ url: p.url, name: p.name, priceText: p.priceText, unitPriceText: p.unitPriceText, packSizeText: p.packSizeText }));
+                /^https:\/\/(?:www|groceries)\.asda\.com\/(?:groceries\/)?product\//i.test(p.url))).map(({ product: p }) => ({ url: p.url, name: p.name, priceText: p.priceText, unitPriceText: p.unitPriceText,
+                packSizeText: p.packSizeText, quantity: p.quantity, unit: p.unit }));
             sendResponse({ ok: true, choices });
             return;
+        }
+        if (message.type === "CHECK_ADD_TARGET" || message.type === "APPLY_ADD_TARGET") {
+            const item = latestState?.queue?.items.find(i => i.itemId === message.itemId), product = message.candidate;
+            const url = asdaReviewProductUrl(product?.url);
+            if (!item || !product || !url || !/\/search\//.test(location.pathname)) {
+                sendResponse({ ok: false });
+                return;
+            }
+            const scope = () => {
+                const p = scanVisibleProducts().find(p => asdaReviewProductUrl(p.url) === url);
+                if (!p || p.available === false || normalizeText(p.name) !== normalizeText(product.name) ||
+                    !compatibleAsdaVariant(item.name, p.name) || item.avoidTerms?.some(t => t.trim() && normalizeText(p.name).includes(normalizeText(t))) ||
+                    (product.quantity != null && (p.quantity !== product.quantity || p.unit !== product.unit)) ||
+                    (product.priceText && p.priceText !== product.priceText))
+                    return null;
+                const a = Array.from(document.querySelectorAll("a[href]")).find(a => asdaReviewProductUrl(a.href) === url && elementVisible(a));
+                const el = a && findProductContainer(a);
+                return el && !insideWeekwiseHelper(el) && Array.from(el.querySelectorAll("a[href*='/product/']")).every(a => asdaReviewProductUrl(a.href) === url) ? el : null;
+            };
+            if (message.type === "CHECK_ADD_TARGET") {
+                sendResponse({ ok: !!scope() });
+                return;
+            }
+            const count = Number(message.payload?.count), shop = message.payload?.shop;
+            if (!Number.isSafeInteger(count) || count < 1 || count > 20 || latestState?.queue?.createdAt !== shop) {
+                sendResponse({ ok: false });
+                return;
+            }
+            applyPacks(() => latestState?.queue?.createdAt === shop ? scope() : null, 0, count, true)
+                .then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
+            return true;
         }
         if (message.type !== "CLICK_ADD_IF_CONFIDENT")
             return;
